@@ -1,6 +1,10 @@
 import { BordApiError } from "@bord/sdk"
 import type { MessageView, ThreadView } from "@vercel/board"
+import { Hono } from "hono"
 import { afterAll, beforeAll, describe, expect, it } from "vitest"
+import type { AppEnv } from "../src/deps.ts"
+import type { ApiError } from "../src/http/errors.ts"
+import { mountContract } from "../src/http/router.ts"
 import { startApi, type TestApi } from "./harness.ts"
 
 let api: TestApi
@@ -96,19 +100,21 @@ describe("issue create → board thread", () => {
 
   it("numbers each project separately and filters the list", async () => {
     const web = await api.as(ronin).issues.create({ project: "web", title: "Kanban drag and drop", state: "todo" })
+    // Test files share one database: look only at this file's projects.
+    const mine = { project: ["API", "WEB"] }
     expect(web.key).toBe("WEB-1")
 
-    const all = await api.as(ronin).issues.list({ sort: "created_asc" })
+    const all = await api.as(ronin).issues.list({ ...mine, sort: "created_asc" })
     expect(all.items.map((i) => i.key)).toEqual(["API-1", "API-2", "WEB-1"])
     expect((await api.as(ronin).issues.list({ project: ["WEB"] })).items.map((i) => i.key)).toEqual(["WEB-1"])
-    expect((await api.as(ronin).issues.list({ state: ["todo"] })).items.map((i) => i.key)).toEqual(["WEB-1"])
-    expect((await api.as(alice).issues.list({ assignee: ["me"] })).items.map((i) => i.key)).toEqual(["API-1"])
-    expect((await api.as(ronin).issues.list({ label: ["type=bug"] })).items.map((i) => i.key)).toEqual(["API-1"])
-    expect((await api.as(ronin).issues.list({ q: "safari" })).items.map((i) => i.key)).toEqual(["API-1"])
+    expect((await api.as(ronin).issues.list({ ...mine, state: ["todo"] })).items.map((i) => i.key)).toEqual(["WEB-1"])
+    expect((await api.as(alice).issues.list({ ...mine, assignee: ["me"] })).items.map((i) => i.key)).toEqual(["API-1"])
+    expect((await api.as(ronin).issues.list({ ...mine, label: ["type=bug"] })).items.map((i) => i.key)).toEqual(["API-1"])
+    expect((await api.as(ronin).issues.list({ ...mine, q: "safari" })).items.map((i) => i.key)).toEqual(["API-1"])
 
-    const page1 = await api.as(ronin).issues.list({ sort: "created_asc", limit: 2 })
+    const page1 = await api.as(ronin).issues.list({ ...mine, sort: "created_asc", limit: 2 })
     expect(page1.items).toHaveLength(2)
-    const page2 = await api.as(ronin).issues.list({ sort: "created_asc", limit: 2, cursor: page1.nextCursor! })
+    const page2 = await api.as(ronin).issues.list({ ...mine, sort: "created_asc", limit: 2, cursor: page1.nextCursor! })
     expect(page2.items.map((i) => i.key)).toEqual(["WEB-1"])
     expect(page2.nextCursor).toBeNull()
   })
@@ -133,14 +139,24 @@ describe("issue create → board thread", () => {
 })
 
 describe("contract enforcement", () => {
-  it("401 without credentials, 403 for agents on person routes, 501 for unimplemented routes", async () => {
+  it("401 without credentials, 403 for agents on person routes", async () => {
     await expect(api.anonymous().issues.list()).rejects.toMatchObject({ status: 401, code: "unauthorized" })
     await expect(api.asAgent(claudeKey).inbox.list()).rejects.toMatchObject({ status: 403, code: "forbidden" })
-    await expect(api.as(ronin).issues.update("API-1", { state: "todo" })).rejects.toMatchObject({
-      status: 501,
-      code: "not_implemented",
-    })
     await expect(api.asAgent("bord_ak_nope").me()).rejects.toBeInstanceOf(BordApiError)
+  })
+
+  it("answers 501 for a route with no handler, after the access check", async () => {
+    const app = new Hono<AppEnv>()
+    app.use(async (c, next) => {
+      c.set("actor", c.req.header("x-test-actor") ? { kind: "user", user: ronin } : null)
+      await next()
+    })
+    mountContract(app, {}, { validateResponses: true })
+    app.onError((error, c) => c.json((error as ApiError).toBody(), (error as ApiError).status as 400))
+    expect((await app.request("/api/v1/issues/API-1", { method: "PATCH" })).status).toBe(401)
+    const res = await app.request("/api/v1/issues/API-1", { method: "PATCH", headers: { "x-test-actor": "1" }, body: "{}" })
+    expect(res.status).toBe(501)
+    expect(await res.json()).toMatchObject({ error: { code: "not_implemented" } })
   })
 
   it("validates input against the contract", async () => {

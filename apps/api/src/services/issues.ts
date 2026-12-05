@@ -1,4 +1,5 @@
 import {
+  CLOSED_STATES,
   type Issue,
   issueKey,
   type IssueState,
@@ -7,7 +8,7 @@ import {
   type Priority,
   type Estimate,
 } from "@bord/contracts"
-import { type Db, issues, projects, type IssueRow, users } from "@bord/db"
+import { type Db, issues, projects, type IssueRow, type Tx, users } from "@bord/db"
 import {
   and,
   arrayContains,
@@ -22,7 +23,7 @@ import {
   sql,
 } from "drizzle-orm"
 import type { Actor } from "../auth/types.ts"
-import { actorUser } from "../auth/types.ts"
+import { actorUser, isAdmin } from "../auth/types.ts"
 import type { BoardService } from "../board/index.ts"
 import { ApiError, badRequest, forbidden, notFound } from "../http/errors.ts"
 import { actorColumns, actorRef } from "./actors.ts"
@@ -82,19 +83,31 @@ export function toIssue({ issue, projectKey, creator }: IssueSelect): Issue {
   }
 }
 
+function issueWhere(ref: string): SQL {
+  if (UUID.test(ref)) return eq(issues.id, ref)
+  const m = KEY.exec(ref.toUpperCase())
+  if (!m) throw notFound(`issue ${ref}`)
+  return and(eq(projects.key, m[1]!), eq(issues.number, Number(m[2])))!
+}
+
 /** One issue by id or key (`API-12`), as the actor may see it. */
 export async function getIssue(db: Db, actor: Actor | null, ref: string): Promise<Issue> {
-  let where: SQL
-  if (UUID.test(ref)) where = eq(issues.id, ref)
-  else {
-    const m = KEY.exec(ref.toUpperCase())
-    if (!m) throw notFound(`issue ${ref}`)
-    where = and(eq(projects.key, m[1]!), eq(issues.number, Number(m[2])))!
-  }
-  const [row] = await select(db).where(where)
+  const [row] = await select(db).where(issueWhere(ref))
   if (!row || !canSeeProject(actor, row.issue.projectId)) throw notFound(`issue ${ref}`)
   return toIssue(row)
 }
+
+/** An issue by id or key with its project's key and channel, as the actor may see it. */
+export async function findIssue(db: Db, actor: Actor | null, ref: string) {
+  const [row] = await db
+    .select({ issue: issues, projectKey: projects.key, channel: projects.boardChannel })
+    .from(issues)
+    .innerJoin(projects, eq(issues.projectId, projects.id))
+    .where(issueWhere(ref))
+  if (!row || !canSeeProject(actor, row.issue.projectId)) throw notFound(`issue ${ref}`)
+  return { ...row, key: issueKey(row.projectKey, row.issue.number) }
+}
+export type FoundIssue = Awaited<ReturnType<typeof findIssue>>
 
 const PRIORITY_ORDER = sql`case ${issues.priority} when 'urgent' then 0 when 'high' then 1 when 'medium' then 2 when 'low' then 3 else 4 end`
 
@@ -210,6 +223,206 @@ export async function createIssue(
     return issue.id
   })
   return getIssue(deps.db, actor, id)
+}
+
+/** One field's change, as the Issue shape has the values. */
+export type Changes = Record<string, { from: unknown; to: unknown }>
+
+/** Board label on event messages we post into an issue's thread. */
+export const EVENT_LABEL = "bord.event"
+
+const sameLabels = (a: string[], b: string[]) => a.length === b.length && a.every((l, i) => l === b[i])
+
+/**
+ * Edits an issue. In one transaction: lock the row, diff, write, post the
+ * edit into the issue's thread *as the caller* (labelled
+ * `bord.event=issue.updated`), and append `issue.updated` with the diff and
+ * the message id. If board refuses the post, nothing changes. An edit that
+ * changes nothing posts and appends nothing.
+ */
+export async function updateIssue(
+  deps: { db: Db; board: BoardService },
+  actor: Actor,
+  ref: string,
+  input: ParsedBody<"updateIssue">
+): Promise<Issue> {
+  const found = await findIssue(deps.db, actor, ref)
+  if (actor.kind === "agent" && input.state && (CLOSED_STATES as readonly string[]).includes(input.state)) {
+    throw forbidden(`agents can't move an issue to ${input.state}: ask a person`)
+  }
+  if (input.assigneeUserId) await assertHuman(deps.db, input.assigneeUserId)
+
+  await deps.db.transaction(async (tx) => {
+    const [current] = await tx.select().from(issues).where(eq(issues.id, found.issue.id)).for("update")
+    if (!current) throw notFound(`issue ${ref}`)
+    if (current.archivedAt) throw new ApiError("conflict", `${found.key} is archived: restore it before editing`)
+
+    const next = { ...input, ...(input.labels ? { labels: [...new Set(input.labels)] } : {}) }
+    const changes: Changes = {}
+    for (const field of ["title", "description", "state", "priority", "assigneeUserId", "dueDate", "estimate"] as const) {
+      if (next[field] === undefined) continue
+      const from = current[field] as unknown
+      if (from !== next[field]) changes[field] = { from, to: next[field] }
+    }
+    if (next.labels && !sameLabels(current.labels, next.labels)) changes.labels = { from: current.labels, to: next.labels }
+    if (Object.keys(changes).length === 0) return
+
+    const set = Object.fromEntries(Object.entries(changes).map(([k, v]) => [k, v.to]))
+    await tx.update(issues).set(set).where(eq(issues.id, current.id))
+    await postIssueEvent(deps, tx, actor, found, "issue.updated", changes)
+  })
+  return getIssue(deps.db, actor, found.issue.id)
+}
+
+/** Archives (or restores) an issue. People only: agents can't archive. */
+export async function archiveIssue(
+  deps: { db: Db; board: BoardService },
+  actor: Actor,
+  ref: string,
+  archived: boolean
+): Promise<Issue> {
+  const found = await findIssue(deps.db, actor, ref)
+  if (actor.kind === "agent") throw forbidden("agents can't archive or restore issues")
+
+  await deps.db.transaction(async (tx) => {
+    const [current] = await tx.select().from(issues).where(eq(issues.id, found.issue.id)).for("update")
+    if (!current) throw notFound(`issue ${ref}`)
+    if ((current.archivedAt !== null) === archived) return
+    const archivedAt = archived ? new Date() : null
+    await tx.update(issues).set({ archivedAt }).where(eq(issues.id, current.id))
+    const changes = { archivedAt: { from: current.archivedAt?.toISOString() ?? null, to: archivedAt?.toISOString() ?? null } }
+    await postIssueEvent(deps, tx, actor, found, archived ? "issue.archived" : "issue.updated", changes)
+    const root = current.boardThreadId
+    if (root) {
+      const gateway = deps.board.gateway.as(actor)
+      await (archived ? gateway.labels(root, { set: { "bord.archived": "true" } }) : gateway.labels(root, { unset: ["bord.archived"] }))
+    }
+  })
+  return getIssue(deps.db, actor, found.issue.id)
+}
+
+/**
+ * Hard delete (admins). The row goes, with its relations and inbox items; the
+ * board thread stays as the record: its root is labelled `bord.deleted=true`,
+ * a closing event message is posted, and the issue's open tasks are canceled
+ * so no agent picks them up. Appends `issue.deleted`.
+ */
+export async function deleteIssue(deps: { db: Db; board: BoardService }, actor: Actor, ref: string) {
+  if (!isAdmin(actor)) throw forbidden("admins only")
+  const found = await findIssue(deps.db, actor, ref)
+  const gateway = deps.board.gateway.as(actor)
+
+  await deps.db.transaction(async (tx) => {
+    const [gone] = await tx.delete(issues).where(eq(issues.id, found.issue.id)).returning({ id: issues.id })
+    if (!gone) throw notFound(`issue ${ref}`)
+    let messageId: string | null = null
+    const root = found.issue.boardThreadId
+    if (root) {
+      const message = await gateway.reply(root, {
+        text: `Deleted **${found.key}** ${found.issue.title}`,
+        labels: { [EVENT_LABEL]: "issue.deleted" },
+        key: `bord-issue-deleted-${found.issue.id}`,
+      })
+      messageId = message.id
+      await gateway.labels(root, { set: { "bord.deleted": "true" } })
+    }
+    await appendEvent(tx, {
+      type: "issue.deleted",
+      actor,
+      projectId: found.issue.projectId,
+      issueId: found.issue.id,
+      messageId,
+      data: { changes: { key: { from: found.key, to: null } } },
+    })
+  })
+
+  // Best effort, after the delete has committed: open tasks of a gone issue.
+  try {
+    const open = await gateway.tasks.list({ channel: found.channel, label: [`bord.issue=${found.issue.id}`] })
+    for (const t of open.tasks) {
+      await gateway.tasks.cancel(t.message.id, { reason: `issue ${found.key} was deleted` }).catch(() => {})
+    }
+  } catch (error) {
+    console.error(`deleteIssue: couldn't cancel the tasks of ${found.key}`, error)
+  }
+}
+
+async function assertHuman(db: Db | Tx, userId: string) {
+  const [user] = await db.select({ id: users.id }).from(users).where(eq(users.id, userId))
+  if (!user) throw badRequest(`assignee ${userId} is not a person: issues are assigned to people, never agents`)
+}
+
+/**
+ * Posts an edit into the issue's thread as the caller, then appends the
+ * event with the diff and that message's id (getTimeline joins them).
+ */
+async function postIssueEvent(
+  deps: { db: Db; board: BoardService },
+  tx: Tx,
+  actor: Actor,
+  found: FoundIssue,
+  type: "issue.updated" | "issue.archived",
+  changes: Changes
+) {
+  let messageId: string | null = null
+  if (found.issue.boardThreadId) {
+    const text = await describeChanges(tx, found.key, changes)
+    const message = await deps.board.gateway.as(actor).reply(found.issue.boardThreadId, {
+      text,
+      labels: { [EVENT_LABEL]: type },
+    })
+    messageId = message.id
+  }
+  await appendEvent(tx, {
+    type,
+    actor,
+    projectId: found.issue.projectId,
+    issueId: found.issue.id,
+    messageId,
+    data: { changes },
+  })
+}
+
+const FIELD_NAMES: Record<string, string> = {
+  title: "title",
+  description: "description",
+  state: "state",
+  priority: "priority",
+  assigneeUserId: "assignee",
+  labels: "labels",
+  dueDate: "due date",
+  estimate: "estimate",
+}
+
+/** The human-readable edit, as people reading the thread on board see it. */
+export async function describeChanges(db: Db | Tx, key: string, changes: Changes): Promise<string> {
+  if ("archivedAt" in changes) return `${changes.archivedAt!.to ? "Archived" : "Restored"} **${key}**`
+  const ids = [changes.assigneeUserId?.from, changes.assigneeUserId?.to].filter((v): v is string => typeof v === "string")
+  const names = new Map(
+    (ids.length ? await db.select({ id: users.id, username: users.username }).from(users).where(inArray(users.id, ids)) : []).map(
+      (u) => [u.id, u.username]
+    )
+  )
+  const show = (field: string, value: unknown) => {
+    if (value === null || value === undefined) return "none"
+    if (field === "assigneeUserId") return names.get(value as string) ?? "unknown user"
+    if (field === "title") return `"${String(value)}"`
+    return `\`${String(value)}\``
+  }
+  const lines = Object.entries(changes).map(([field, { from, to }]) => {
+    const name = FIELD_NAMES[field] ?? field
+    if (field === "description") return `- ${name} edited`
+    if (field === "labels") {
+      const before = new Set(from as string[])
+      const after = new Set(to as string[])
+      const added = [...after].filter((l) => !before.has(l)).map((l) => `+\`${l}\``)
+      const removed = [...before].filter((l) => !after.has(l)).map((l) => `−\`${l}\``)
+      return `- ${name}: ${[...added, ...removed].join(" ") || "reordered"}`
+    }
+    return `- ${name}: ${show(field, from)} → ${show(field, to)}`
+  })
+  const text = `Updated **${key}**\n${lines.join("\n")}`
+  return text.length > 10_000 ? `${text.slice(0, 9_990)}\n…` : text
 }
 
 /** The thread root: what someone reading the channel on board sees. */
