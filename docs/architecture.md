@@ -157,6 +157,10 @@ enforces `result` min length 1; board itself doesn't). Approval gate proposal: b
 state only means "a `needs` dependency isn't complete", so an agent-created task in a gated project
 should be created then `block`ed with `kind: "approval"` (board lets the owner hold an unclaimed
 task); `approveTask` unblocks it; `Task.awaitingApproval` = `blocked?.kind === "approval"`.
+Issues carry `taskCounts` (`total`, `completed`, `blocked`) for list rows and cards without a
+task fetch: canceled tasks don't count toward `total`, effective states are used, and it is
+`null` when board can't be read. `listIssues` reads each project channel once and groups by
+`bord.issue`, never once per issue.
 
 **Timeline.** Board thread events (messages, task changes) plus our issue edit events, which the
 issue-update handler must also post into the thread (labelled `bord.event=issue.updated`), so the

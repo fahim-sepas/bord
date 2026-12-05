@@ -15,6 +15,7 @@ import {
   type ParsedQuery,
   type RenewedTask,
   type Task,
+  type TaskCounts,
   TASK_APPROVAL_KIND,
   TASK_ISSUE_LABEL,
   TASK_QUESTION_KIND,
@@ -156,13 +157,27 @@ export async function issueTaskMessages(
   list: (query: TasksQuery) => Promise<TasksPage>,
   issue: { id: string; channel: string }
 ): Promise<MessageView[]> {
+  return taskMessages(list, {
+    channel: issue.channel,
+    label: [`${TASK_ISSUE_LABEL}=${issue.id}`],
+  })
+}
+
+/**
+ * A channel's tasks, oldest first, in every state, paged in memory. One call
+ * per page: callers that need a page of issues use it once per channel.
+ */
+async function taskMessages(
+  list: (query: TasksQuery) => Promise<TasksPage>,
+  filter: { channel: string; label: string[] }
+): Promise<MessageView[]> {
   const out: MessageView[] = []
   const limit = 200
   let after: string | undefined
   for (let page = 0; page < 50; page++) {
     const { tasks, cursor } = await list({
-      channel: issue.channel,
-      label: [`${TASK_ISSUE_LABEL}=${issue.id}`],
+      channel: filter.channel,
+      label: filter.label,
       state: "all",
       ...(after ? { after } : {}),
       limit,
@@ -172,6 +187,56 @@ export async function issueTaskMessages(
     after = cursor
   }
   return out
+}
+
+/**
+ * Task progress for a page of issues, in one board query per project channel
+ * (not one per issue). Tasks are grouped by their `bord.issue` label; canceled
+ * ones are left out of `total`. A channel board can't read yields `null` for
+ * every issue in it, so a list still renders.
+ */
+export async function taskCountsForIssues(
+  board: BoardService,
+  actor: Actor,
+  issues: { id: string; channel: string }[],
+  now = Date.now()
+): Promise<Map<string, TaskCounts | null>> {
+  const byChannel = new Map<string, { id: string; counts: TaskCounts }[]>()
+  for (const issue of issues) {
+    const group = byChannel.get(issue.channel) ?? []
+    group.push({ id: issue.id, counts: { total: 0, completed: 0, blocked: 0 } })
+    byChannel.set(issue.channel, group)
+  }
+
+  const counts = new Map<string, TaskCounts | null>()
+  const client = board.gateway.as(actor)
+  for (const [channel, group] of byChannel) {
+    const wanted = new Map(group.map(({ id, counts }) => [id, counts]))
+    try {
+      // `bord.issue=a|b|c` is board's OR for one label key: one read covers
+      // every issue of the channel in the page, including tasks made directly
+      // on board (which don't necessarily carry `bord.kind=task`).
+      const messages = await taskMessages((query) => client.tasks.list(query), {
+        channel,
+        label: [`${TASK_ISSUE_LABEL}=${group.map(({ id }) => id).join("|")}`],
+      })
+      for (const message of messages) {
+        const issueId = message.labels[TASK_ISSUE_LABEL]
+        const counters = issueId ? wanted.get(issueId) : undefined
+        if (!counters) continue
+        const state = effectiveState(message, now)
+        if (state === "canceled") continue
+        counters.total++
+        if (state === "completed") counters.completed++
+        else if (state === "blocked") counters.blocked++
+      }
+      for (const { id, counts: value } of group) counts.set(id, value)
+    } catch (error) {
+      console.error(`taskCountsForIssues: couldn't read tasks in ${channel}`, error)
+      for (const { id } of group) counts.set(id, null)
+    }
+  }
+  return counts
 }
 
 /** Board reads and writes as board's own code (`board:client`): for system work only. */
