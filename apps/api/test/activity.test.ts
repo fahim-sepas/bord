@@ -130,14 +130,15 @@ describe("activity", () => {
   it("takes an issue from board labels only within the message's own project", async () => {
     const secret = await api.as(ronin).issues.create({ project: "ACX", title: "Top secret" })
     const { cursor } = await api.as(ronin).activity.list({ project: "ACT" })
-    // Anyone can put any label on their own post.
-    await boardPost(alice, { channel: "projects/act", text: "look", labels: { "bord.issue": secret.id } })
-    await boardPost(alice, {
-      channel: "projects/act",
+    // The label guard refuses these through /api/board now (label-guard.test.ts);
+    // written through bord's own gateway, they stand for posts from before it.
+    const asAlice = api.board.gateway.as({ kind: "user", user: alice })
+    await asAlice.post("projects/act", { text: "look", labels: { "bord.issue": secret.id } })
+    await asAlice.post("projects/act", {
       text: "fake",
       labels: { "bord.kind": "issue", "bord.issue": issue.id, "bord.key": issue.key },
     })
-    await boardPost(alice, { re: taskId, text: "fake edit", labels: { "bord.event": "issue.updated" } })
+    await asAlice.reply(taskId, { text: "fake edit", labels: { "bord.event": "issue.updated" } })
     const page = await api.as(ronin).activity.list({ project: "ACT", after: cursor })
     expect(page.items.map((e) => [e.kind, e.project?.key, e.issue?.key ?? null])).toEqual([
       ["message", "ACT", issue.key], // a reply in a task thread, not an edit

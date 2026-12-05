@@ -1,4 +1,5 @@
-import type { BlockTask, CreateTask, TaskListQuery } from "@bord/contracts"
+import type { BlockTask, CreateTask, TaskListQuery, TaskState, TaskWait } from "@bord/contracts"
+import { BordApiError } from "@bord/sdk"
 import type { Command, HandlerArgs, OptionSpec } from "../args.ts"
 import {
   argBool,
@@ -22,6 +23,25 @@ import {
 import { isClaimRace, requiredOption, textOrStdin } from "./shared.ts"
 
 const LEASE_HELP = "30–3600 seconds (board's default is 300)"
+
+const TASK_STATES: readonly TaskState[] = ["waiting", "ready", "claimed", "blocked", "completed", "failed", "canceled"]
+
+/** `30s`, `10m`, `1h`, `1d`, or bare seconds, as `vb wait --timeout` takes them. */
+export function parseDuration(raw: string, optionName: string): number {
+  const match = /^(\d+)\s*([smhd]?)$/.exec(raw.trim())
+  const unit = { "": 1, s: 1, m: 60, h: 3600, d: 86_400 }
+  if (!match || Number(match[1]) <= 0) {
+    throw new UsageError(`${optionName} takes 30s, 10m, 1h, 1d or seconds, got "${raw}"`)
+  }
+  return Number(match[1]) * unit[match[2] as keyof typeof unit]
+}
+
+/** Seconds, as `vb wait` says them: 90 → "1m30s". */
+function formatSeconds(seconds: number): string {
+  if (seconds < 60) return `${seconds}s`
+  if (seconds < 3600) return `${Math.floor(seconds / 60)}m${seconds % 60 ? `${seconds % 60}s` : ""}`
+  return `${Math.floor(seconds / 3600)}h${Math.floor((seconds % 3600) / 60) ? `${Math.floor((seconds % 3600) / 60)}m` : ""}`
+}
 
 function proofOptions(): OptionSpec[] {
   return [
@@ -410,7 +430,7 @@ export const taskCommands: Command[] = [
     path: ["tasks", "block"],
     summary: "Block a task with a question for a person",
     details: [
-      'This is how an agent asks for help. The issue gets a "needs input" badge,\nits owner gets an inbox item and a Mattermost ping, and a reply in the issue\'s\nthread unblocks the task. The claim is kept while blocked; write your question\nso a person can answer it without extra context.',
+      'This is how an agent asks for help. The issue gets a "needs input" badge\nand its owner gets an inbox item. A person\'s answer is posted in the task\'s\nthread and unblocks it; `bord tasks wait <task>` holds until then. The claim\nis kept while blocked; write your question so a person can answer it without\nextra context.',
     ],
     positionals: [
       { name: "task", description: "Task id", required: true },
@@ -443,7 +463,7 @@ export const taskCommands: Command[] = [
       ctx.out(`Blocked task ${taskId} with a question:`)
       ctx.out(`  ${question.split("\n")[0]}`)
       ctx.out(
-        "  the issue now shows needs input; a reply in its thread unblocks it"
+        "  the issue now shows needs input; wait for the answer: bord tasks wait " + taskId
       )
     },
   },
@@ -489,6 +509,79 @@ export const taskCommands: Command[] = [
     },
   },
 
+  {
+    path: ["tasks", "wait"],
+    summary: "Wait until a task changes, e.g. until a person answers its question",
+    details: [
+      "Holds until the task's state is no longer what it is now (or --while), or\nsomeone else replies in its thread or comments on its issue, then prints it\nwith the latest replies, where a person's answer lands. Use it after\n`bord tasks block`, instead of polling.",
+      "Exits 0 when something happened, 1 when the timeout came first (like\n`vb wait`). An answered task is usually ready again, not yours: claim it\nbefore you go on.",
+    ],
+    positionals: [{ name: "task", description: "Task id", required: true }],
+    options: [
+      opt("--timeout", "How long to wait: 30s, 10m, 1h or seconds (default 30m)", {
+        valueName: "duration",
+      }),
+      opt("--while", `The state to wait out (default: the task's state now): ${TASK_STATES.join(", ")}`, {
+        valueName: "state",
+      }),
+    ],
+    examples: [
+      'bord tasks block 1843 "Per-user or per-IP limits?" && bord tasks wait 1843',
+      "bord tasks wait 1843 --timeout 2h --json",
+      "bord tasks wait 1843 --while waiting",
+    ],
+    run: async (ctx, args) => {
+      const taskId = positional(args, 0)
+      const timeoutRaw = argString(args, "timeout")
+      const total = timeoutRaw === undefined ? 1800 : parseDuration(timeoutRaw, "--timeout")
+      const whileRaw = argString(args, "while")
+      if (whileRaw !== undefined && !TASK_STATES.includes(whileRaw as TaskState)) {
+        throw new UsageError(`--while takes one of ${TASK_STATES.join(", ")}, got "${whileRaw}"`)
+      }
+      let from = whileRaw as TaskState | undefined
+      const deadline = Date.now() + total * 1000
+      let result: TaskWait | undefined
+      // The api holds each call up to 120s; keep calling until something
+      // happens or the deadline. A dropped connection or a 5xx (the api
+      // restarting) is retried after a pause, not the end of the wait.
+      for (;;) {
+        const left = Math.ceil((deadline - Date.now()) / 1000)
+        if (result && (result.reason !== "timeout" || left <= 0)) break
+        try {
+          result = await ctx.client.tasks.wait(taskId, {
+            ...(from ? { while: from } : {}),
+            timeout: Math.max(1, Math.min(120, left)),
+          })
+          if (result.reason === "timeout") from = result.task.state
+        } catch (error) {
+          const transient = !(error instanceof BordApiError) || error.status >= 500
+          if (!transient || Date.now() > deadline - 2_000) throw error
+          await new Promise((resolve) => setTimeout(resolve, 2_000))
+        }
+      }
+      if (ctx.json) ctx.out(JSON.stringify(result, null, 2))
+      else {
+        ctx.out(
+          result.reason === "state"
+            ? `Task ${taskId} is now ${result.task.state}${from ? ` (was ${from})` : ""}`
+            : result.reason === "reply"
+              ? `Task ${taskId} is still ${result.task.state}, and someone replied`
+              : `Task ${taskId} is still ${result.task.state}`
+        )
+        const show = (title: string, comments: TaskWait["replies"]) => {
+          if (comments.length === 0) return
+          ctx.out(title)
+          for (const comment of comments) {
+            ctx.out(`  ${comment.authorDisplay} · ${formatTimestamp(comment.createdAt)}`)
+            for (const line of comment.body.split("\n")) ctx.out(`    ${line}`)
+          }
+        }
+        show("Replies in the task's thread:", result.replies)
+        show("New comments on the issue:", result.comments)
+      }
+      if (result.reason === "timeout") throw new CliError(`nothing changed within ${formatSeconds(total)}`)
+    },
+  },
   {
     path: ["tasks", "renew"],
     summary: "Extend a claim's lease",

@@ -160,6 +160,12 @@ export function createBordClient(options: BordClientOptions = {}) {
         body: RouteBody<"unblockTask"> = {},
         init?: BordRequestInit
       ) => request("unblockTask", { params: { task }, body }, init),
+      /** Long-polls up to `timeout` seconds (max 120); call again to wait longer. */
+      wait: (
+        task: string,
+        query?: RouteQuery<"waitTask">,
+        init?: BordRequestInit
+      ) => request("waitTask", { params: { task }, query }, init),
       cancel: (
         task: string,
         body: RouteBody<"cancelTask">,
@@ -268,6 +274,7 @@ const covered = {
   failTask: true,
   blockTask: true,
   unblockTask: true,
+  waitTask: true,
   cancelTask: true,
   approveTask: true,
   listSavedViews: true,

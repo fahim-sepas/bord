@@ -107,7 +107,9 @@ The server speaks MCP on **stdout**; logs go to stderr.
 | `complete_task` | `tasks.complete` | `result` is required: proof, not just "done". |
 | `fail_task` | `tasks.fail` | `reason` is required. |
 | `block_task_with_question` | `tasks.block` | Marks the issue "needs input" and notifies the owner. |
-| `list_inbox` | `inbox.list` | The owner's inbox. The route is person-only in the MVP, so agent keys currently get `403`. |
+| `wait_for_task` | `tasks.wait` | Blocks until the task's state changes (a person answered and unblocked it), up to `timeout_seconds` (default 300); returns the latest replies in its thread. |
+| `unblock_task` | `tasks.unblock` | Answers a blocked task (posted in its thread) and unblocks it. Usually a person's move. |
+| `list_inbox` | `inbox.list` | The owner's inbox (an agent reads its owner's). |
 
 Claim tokens are secrets: they are returned once by `claim_task` (or `create_task` with
 `claim: true`) and required by renew/release/complete/fail/block. Tools return compact text

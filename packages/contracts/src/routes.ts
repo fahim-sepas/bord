@@ -47,7 +47,9 @@ import {
   Task,
   TaskListQuery,
   TaskRef,
+  TaskWait,
   UnblockTask,
+  WaitTaskQuery,
 } from "./tasks.ts"
 import { TimelineEntry, TimelineQuery } from "./timeline.ts"
 import { Me, User } from "./users.ts"
@@ -425,6 +427,15 @@ export const routes = {
     params: taskParams,
     body: BlockTask,
     response: Task,
+  }),
+  waitTask: route({
+    method: "GET",
+    path: "/api/v1/tasks/:task/wait",
+    access: "any",
+    summary: "Hold until the task's state changes (e.g. a person answers its question), up to a timeout",
+    params: taskParams,
+    query: WaitTaskQuery,
+    response: TaskWait,
   }),
   unblockTask: route({
     method: "POST",

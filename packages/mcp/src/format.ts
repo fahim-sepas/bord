@@ -12,6 +12,7 @@ import type {
   Project,
   RenewedTask,
   Task,
+  TaskWait,
   TimelineEntry,
 } from "@bord/contracts"
 
@@ -185,6 +186,24 @@ export function renderTask(task: Task): string {
   }
   if (task.result) lines.push(`  result: ${task.result}`)
   if (task.reason) lines.push(`  reason: ${task.reason}`)
+  return lines.join("\n")
+}
+
+export function renderTaskWait(wait: TaskWait, from?: string): string {
+  const head =
+    wait.reason === "state"
+      ? `Task ${wait.task.id} is now ${wait.task.state}${from ? ` (was ${from})` : ""}.`
+      : wait.reason === "reply"
+        ? `Someone replied while task ${wait.task.id} is still ${wait.task.state}: read it below.`
+        : `Still ${wait.task.state} after waiting: nothing changed yet. Call wait_for_task again to keep waiting.`
+  const lines = [head, renderTask(wait.task)]
+  const list = (title: string, comments: TaskWait["replies"]) => {
+    if (comments.length === 0) return
+    lines.push(title)
+    for (const c of comments) lines.push(`- ${c.authorDisplay} (${c.createdAt}): ${shorten(c.body, 1000)}`)
+  }
+  list("Latest replies in the task's thread (oldest first):", wait.replies)
+  list("New comments on the issue (oldest first):", wait.comments)
   return lines.join("\n")
 }
 

@@ -1,5 +1,6 @@
 import { z } from "zod"
 import { ActorRef } from "./actors.ts"
+import { Comment } from "./comments.ts"
 import { BoardMessageId, Id, PageQuery, queryList, Timestamp } from "./common.ts"
 import { Label } from "./issues.ts"
 
@@ -151,6 +152,33 @@ export type CancelTask = z.infer<typeof CancelTask>
 /** People only: releases a task held by the approval gate. */
 export const ApproveTask = z.object({})
 export type ApproveTask = z.infer<typeof ApproveTask>
+
+/**
+ * Waits for a task to change: answers as soon as its state is no longer
+ * `while` (default: its state when the wait starts), or someone else replies
+ * in its thread or comments on its issue, or after `timeout` seconds. For an
+ * agent that blocked a task with a question: wait for the answer instead of
+ * polling.
+ */
+export const WaitTaskQuery = z.object({
+  while: TaskState.optional(),
+  /** Seconds, 1 to 120. Wait again for longer. */
+  timeout: z.coerce.number().int().min(1).max(120).default(60),
+})
+export type WaitTaskQuery = z.input<typeof WaitTaskQuery>
+
+export const TaskWait = z.object({
+  task: Task,
+  /** Whether the task's state is no longer the one waited out. */
+  changed: z.boolean(),
+  /** Why it answered: the state changed, someone replied or commented, or the timeout came first. */
+  reason: z.enum(["state", "reply", "timeout"]),
+  /** The newest replies in the task's thread (up to 10, oldest first): a person's answer lands here. */
+  replies: z.array(Comment),
+  /** Comments on the task's issue by anyone else since the wait began (oldest first, up to 20). */
+  comments: z.array(Comment),
+})
+export type TaskWait = z.infer<typeof TaskWait>
 
 /** Path params for task routes. */
 export const TaskRef = z.string().min(1)

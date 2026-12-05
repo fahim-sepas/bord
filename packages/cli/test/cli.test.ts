@@ -9,6 +9,7 @@ import {
   ALICE_ID,
   AT,
   LATER,
+  actor,
   alice,
   inboxItem,
   issue,
@@ -426,6 +427,58 @@ describe("tasks", () => {
     expect(result.code).toBe(0)
     expect(result.stdout).toContain("Unblocked task 1843 (ready)")
     expect(result.calls[0]?.body).toEqual({ answer: "Land it on main." })
+  })
+})
+
+describe("tasks wait", () => {
+  it("keeps waiting until the task changes, then prints the answer", async () => {
+    let n = 0
+    const result = await run(
+      () =>
+        ++n === 1
+          ? json({ task: task("1843", { state: "blocked" }), changed: false, reason: "timeout", replies: [], comments: [] })
+          : json({
+              task: task("1843", { state: "claimed" }),
+              changed: true,
+              reason: "state",
+              comments: [],
+              replies: [
+                {
+                  id: "1900",
+                  body: "Per-user, 60/min",
+                  author: actor,
+                  authorDisplay: "alice",
+                  createdAt: AT,
+                  editedAt: null,
+                },
+              ],
+            }),
+      ["tasks", "wait", "1843", "--timeout", "10m"]
+    )
+    expect(result.code).toBe(0)
+    expect(result.calls).toHaveLength(2)
+    expect(result.calls[0]?.path).toBe("/api/v1/tasks/1843/wait")
+    expect(result.calls[0]?.url.searchParams.get("timeout")).toBe("120")
+    expect(result.calls[0]?.url.searchParams.get("while")).toBeNull()
+    expect(result.calls[1]?.url.searchParams.get("while")).toBe("blocked")
+    expect(result.stdout).toContain("Task 1843 is now claimed (was blocked)")
+    expect(result.stdout).toContain("Per-user, 60/min")
+  })
+
+  it("exits 1 when nothing changes in time", async () => {
+    const result = await run(
+      () => json({ task: task("1843", { state: "blocked" }), changed: false, reason: "timeout", replies: [], comments: [] }),
+      ["tasks", "wait", "1843", "--timeout", "1s", "--while", "blocked"]
+    )
+    expect(result.code).toBe(1)
+    expect(result.stdout).toContain("Task 1843 is still blocked")
+    expect(result.stderr).toContain("nothing changed within 1s")
+    expect(result.calls[0]?.url.searchParams.get("timeout")).toBe("1")
+  })
+
+  it("refuses a bad --timeout or --while", async () => {
+    expect((await run(() => json({}), ["tasks", "wait", "1843", "--timeout", "soon"])).code).toBe(2)
+    expect((await run(() => json({}), ["tasks", "wait", "1843", "--while", "done"])).code).toBe(2)
   })
 })
 

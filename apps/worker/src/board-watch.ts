@@ -9,16 +9,15 @@
  * own and is skipped. Events younger than `settleMs` wait a pass, so the api's
  * transaction (which follows its board call) has landed first.
  */
-import { parseBoardActorId, TASK_ISSUE_LABEL } from "@bord/contracts"
+import { parseBoardActorId } from "@bord/contracts"
 import { type Db, eventLog } from "@bord/db"
 import type { Board, BoardEventView, EventsPage } from "@vercel/board"
 import { and, eq, sql } from "drizzle-orm"
 import { applyDerivedState, type DerivedTrigger, recordEvent } from "../../api/src/services/derived-state.ts"
-import { effectiveState, systemBoard } from "../../api/src/services/tasks.ts"
+import { effectiveState, systemBoard, taskIssueId } from "../../api/src/services/tasks.ts"
 import { readCursor, writeCursor } from "./cursors.ts"
 
 const CURSOR = "board"
-const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 /** Task events that change what a task is. `task.renewed` is bookkeeping. */
 const TASK_EVENTS = new Set([
   "task.created",
@@ -70,8 +69,8 @@ export async function watchBoardOnce(
 
 async function handleTaskEvent(deps: { db: Db; team: Board }, event: BoardEventView): Promise<boolean> {
   const message = event.message
-  const issueId = message?.labels[TASK_ISSUE_LABEL]
-  if (!message?.task || !issueId || !UUID.test(issueId)) return false
+  const issueId = message ? taskIssueId(message) : null
+  if (!message || !issueId) return false
   const version = Number(event.cursor)
   const [seen] = await deps.db
     .select({ id: eventLog.id })
