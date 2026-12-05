@@ -1,5 +1,6 @@
 import type {
   Board,
+  BoardEventView,
   MessageView,
   TaskClaim,
   TasksPage,
@@ -106,6 +107,20 @@ export class BoardActorClient {
   /** The thread around a message: root, replies (newest `limit`, or `limit` after `after`). */
   async thread(messageId: string, query: { after?: string; limit?: number } = {}) {
     return (await this.#call("GET", `/messages/${id(messageId)}`, { query })) as ThreadView
+  }
+
+  /** Set or unset labels on a message (`POST /messages/:id/labels`). */
+  async labels(messageId: string, body: { set?: Labels; unset?: string[] }) {
+    await this.#call("POST", `/messages/${id(messageId)}/labels`, { body })
+  }
+
+  /**
+   * One long-poll read of board's event feed (no `wait`): the matching events
+   * after `after`, and the cursor it examined up to. Board scans a bounded
+   * number of events per call, so read again from `cursor` until it stops moving.
+   */
+  async events(query: { after?: string; channel?: string; re?: string; label?: string[] }) {
+    return (await this.#call("GET", "/events", { query })) as { events: BoardEventView[]; cursor: string }
   }
 
   async threads(query: { channel?: string; label?: string[]; text?: string; after?: string; limit?: number }) {
