@@ -3,6 +3,7 @@ import { identityHandlers } from "./identity.ts"
 import { issueHandlers } from "./issues.ts"
 import { metaHandlers } from "./meta.ts"
 import { projectHandlers } from "./projects.ts"
+import { taskHandlers } from "./tasks.ts"
 
 /**
  * Every implemented route. Anything in the contract that isn't here answers
@@ -15,4 +16,5 @@ export const handlers: Handlers = {
   ...identityHandlers,
   ...projectHandlers,
   ...issueHandlers,
+  ...taskHandlers,
 }
