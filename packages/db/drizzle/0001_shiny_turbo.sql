@@ -1,0 +1,1 @@
+ALTER TABLE "bord"."event_log" ADD COLUMN "data" jsonb DEFAULT '{}'::jsonb NOT NULL;

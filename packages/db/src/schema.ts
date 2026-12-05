@@ -247,6 +247,8 @@ export const eventLog = bord.table(
     messageId: text("message_id"),
     /** For per-user events (inbox): only this user receives it. */
     userId: uuid("user_id"),
+    /** Event payload (BordEvent.data in contracts). */
+    data: jsonb("data").notNull().default({}),
     at: timestamp("at", { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [index("event_log_issue").on(t.issueId)]
