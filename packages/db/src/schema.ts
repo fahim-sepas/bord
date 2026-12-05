@@ -60,18 +60,84 @@ export const inboxKindEnum = bord.enum("inbox_kind", [
 ])
 export const viewLayoutEnum = bord.enum("view_layout", ["list", "kanban"])
 
-/** People. Mock-seeded for the MVP; later provisioned from Dex/LDAP on first login. */
+/**
+ * People. Also better-auth's `user` model (apps/api/src/auth/better-auth.ts maps
+ * `name` → displayName and `image` → avatarUrl; `username` comes from its
+ * username plugin). LDAP can later provision rows here on first login.
+ */
 export const users = bord.table("users", {
   id: id(),
+  /** Lowercase login name. better-auth's username plugin normalizes it. */
   username: text("username").notNull().unique(),
   displayName: text("display_name").notNull(),
-  email: text("email"),
+  email: text("email").notNull().unique(),
+  emailVerified: boolean("email_verified").notNull().default(false),
   role: roleEnum("role").notNull().default("member"),
   avatarUrl: text("avatar_url"),
-  /** Subject from the identity provider (Dex `sub`), once real auth lands. */
+  /** Subject from an external identity provider (LDAP DN/uid), once one lands. */
   externalId: text("external_id").unique(),
   createdAt: createdAt(),
+  updatedAt: updatedAt(),
 })
+
+/** better-auth: one row per signed-in browser. The cookie carries `token`. */
+export const sessions = bord.table(
+  "sessions",
+  {
+    id: id(),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    token: text("token").notNull().unique(),
+    expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+    ipAddress: text("ip_address"),
+    userAgent: text("user_agent"),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (t) => [index("sessions_user").on(t.userId)]
+)
+
+/**
+ * better-auth: how a person signs in. `provider_id = 'credential'` holds the
+ * password hash (scrypt); an LDAP or OIDC provider adds its own row later.
+ */
+export const accounts = bord.table(
+  "accounts",
+  {
+    id: id(),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    /** The provider's id for the person; the user id for `credential`. */
+    accountId: text("account_id").notNull(),
+    providerId: text("provider_id").notNull(),
+    accessToken: text("access_token"),
+    refreshToken: text("refresh_token"),
+    idToken: text("id_token"),
+    accessTokenExpiresAt: timestamp("access_token_expires_at", { withTimezone: true }),
+    refreshTokenExpiresAt: timestamp("refresh_token_expires_at", { withTimezone: true }),
+    scope: text("scope"),
+    password: text("password"),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (t) => [index("accounts_user").on(t.userId), uniqueIndex("accounts_provider").on(t.providerId, t.accountId)]
+)
+
+/** better-auth: short-lived tokens (password reset, email verification). */
+export const verifications = bord.table(
+  "verifications",
+  {
+    id: id(),
+    identifier: text("identifier").notNull(),
+    value: text("value").notNull(),
+    expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (t) => [index("verifications_identifier").on(t.identifier)]
+)
 
 export const projects = bord.table("projects", {
   id: id(),
@@ -296,6 +362,8 @@ export const webhookDeliveries = bord.table(
 )
 
 export type UserRow = typeof users.$inferSelect
+export type SessionRow = typeof sessions.$inferSelect
+export type AccountRow = typeof accounts.$inferSelect
 export type ProjectRow = typeof projects.$inferSelect
 export type IssueRow = typeof issues.$inferSelect
 export type NewIssueRow = typeof issues.$inferInsert
