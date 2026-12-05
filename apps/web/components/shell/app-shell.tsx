@@ -1,0 +1,182 @@
+"use client"
+
+import { MagnifyingGlassIcon, PlusIcon } from "@phosphor-icons/react"
+import { useShortcut } from "@ui-sdk/react/shortcuts"
+import { usePathname, useRouter } from "next/navigation"
+import * as React from "react"
+
+import { NewIssueDialog } from "@/components/issues/new-issue-dialog"
+import { LiveUpdates, useLiveStatus } from "@/components/live-updates"
+import {
+  AppCommandsProvider,
+  CurrentProjectProvider,
+  useAppCommands,
+  useCurrentProject,
+  type NewIssueDefaults,
+} from "@/components/shell/app-commands"
+import { AppSidebar } from "@/components/shell/app-sidebar"
+import { CommandPalette } from "@/components/shell/command-palette"
+import { Button } from "@/components/ui/button"
+import { Kbd } from "@/components/ui/kbd"
+import { SidebarInset, SidebarProvider, SidebarTrigger } from "@/components/ui/sidebar"
+import { Spinner } from "@/components/ui/spinner"
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
+import { errorMessage, isUnauthorized } from "@/lib/api"
+import { useMe } from "@/lib/queries"
+
+export function AppShell({ children }: { children: React.ReactNode }) {
+  return (
+    <AuthGate>
+      <CurrentProjectProvider>
+        <LiveUpdates>
+          <Shell>{children}</Shell>
+        </LiveUpdates>
+      </CurrentProjectProvider>
+    </AuthGate>
+  )
+}
+
+function AuthGate({ children }: { children: React.ReactNode }) {
+  const me = useMe()
+  const router = useRouter()
+  const pathname = usePathname()
+  const unauthorized = me.isError && isUnauthorized(me.error)
+
+  React.useEffect(() => {
+    if (unauthorized) router.replace(`/login?next=${encodeURIComponent(pathname)}`)
+  }, [unauthorized, router, pathname])
+
+  if (me.isPending || unauthorized) {
+    return (
+      <div className="grid min-h-svh place-items-center" aria-busy>
+        <Spinner className="size-5 text-muted-foreground" />
+      </div>
+    )
+  }
+  if (me.isError) {
+    return (
+      <div className="grid min-h-svh place-items-center p-6 text-center">
+        <div className="max-w-sm space-y-2">
+          <p className="text-sm font-medium">Can&apos;t reach the bord API</p>
+          <p className="text-xs text-muted-foreground">{errorMessage(me.error)}</p>
+          <Button variant="outline" onClick={() => void me.refetch()}>
+            Try again
+          </Button>
+        </div>
+      </div>
+    )
+  }
+  return children
+}
+
+function Shell({ children }: { children: React.ReactNode }) {
+  const router = useRouter()
+  const currentProject = useCurrentProject()
+  const [paletteOpen, setPaletteOpen] = React.useState(false)
+  const [newIssue, setNewIssue] = React.useState<{ open: boolean; defaults?: NewIssueDefaults }>({
+    open: false,
+  })
+
+  const commands = React.useMemo(
+    () => ({
+      openNewIssue: (defaults?: NewIssueDefaults) => setNewIssue({ open: true, defaults }),
+      openPalette: () => setPaletteOpen(true),
+    }),
+    []
+  )
+
+  const openNewIssueHere = () =>
+    commands.openNewIssue(currentProject ? { project: currentProject } : undefined)
+
+  useShortcut("mod+k", () => setPaletteOpen((o) => !o), {
+    description: "Command palette",
+    allowInInput: true,
+  })
+  useShortcut("c", openNewIssueHere, { description: "New issue" })
+  useShortcut("/", () => setPaletteOpen(true), { description: "Search" })
+  // "g" then a letter jumps, Linear-style; shortcuts have no sequences, so time the prefix.
+  const goPressedAt = React.useRef(0)
+  const afterG = () => Date.now() - goPressedAt.current < 1200
+  useShortcut("g", () => void (goPressedAt.current = Date.now()), { description: "Go to…" })
+  useShortcut("i", () => router.push("/inbox"), { description: "Go to inbox", when: afterG })
+  useShortcut("m", () => router.push("/my-issues"), { description: "Go to my issues", when: afterG })
+  useShortcut("a", () => router.push("/"), { description: "Go to all issues", when: afterG })
+
+  return (
+    <AppCommandsProvider value={commands}>
+      <SidebarProvider className="h-svh overflow-hidden">
+        <AppSidebar />
+        <SidebarInset className="min-w-0 overflow-hidden">
+          <TopBar onNewIssue={openNewIssueHere} />
+          <div className="flex min-h-0 flex-1 flex-col overflow-y-auto">{children}</div>
+        </SidebarInset>
+      </SidebarProvider>
+      <CommandPalette
+        open={paletteOpen}
+        onOpenChange={setPaletteOpen}
+        onNewIssue={openNewIssueHere}
+      />
+      <NewIssueDialog
+        open={newIssue.open}
+        defaults={newIssue.defaults}
+        onOpenChange={(open) => setNewIssue((s) => ({ ...s, open }))}
+      />
+    </AppCommandsProvider>
+  )
+}
+
+function TopBar({ onNewIssue }: { onNewIssue: () => void }) {
+  const { openPalette } = useAppCommands()
+  return (
+    <header className="flex h-12 shrink-0 items-center gap-2 border-b px-3">
+      <SidebarTrigger aria-label="Toggle sidebar" />
+      <button
+        type="button"
+        onClick={openPalette}
+        aria-keyshortcuts="Meta+K Control+K"
+        className="flex h-8 w-full max-w-md items-center gap-2 rounded-md border border-input bg-input/20 px-2.5 text-xs text-muted-foreground transition-colors outline-none hover:bg-input/40 focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/30 dark:bg-input/30"
+      >
+        <MagnifyingGlassIcon className="size-3.5" aria-hidden />
+        <span className="truncate">Search or jump to…</span>
+        <Kbd className="ml-auto hidden sm:inline-flex">⌘K</Kbd>
+      </button>
+      <div className="ml-auto flex items-center gap-2">
+        <LiveIndicator />
+        <Button onClick={onNewIssue} aria-keyshortcuts="C">
+          <PlusIcon />
+          <span className="hidden sm:inline">New issue</span>
+          <Kbd className="hidden bg-primary-foreground/15 text-primary-foreground sm:inline-flex">C</Kbd>
+        </Button>
+      </div>
+    </header>
+  )
+}
+
+const LIVE_COPY = {
+  connecting: { dot: "bg-muted-foreground/50", text: "Connecting…" },
+  live: { dot: "bg-emerald-500", text: "Live: updates appear as they happen" },
+  offline: { dot: "bg-amber-500 animate-pulse", text: "Reconnecting to live updates…" },
+  unavailable: { dot: "bg-muted-foreground/40", text: "Live updates aren't available yet; refresh to see changes" },
+} as const
+
+function LiveIndicator() {
+  const status = useLiveStatus()
+  const copy = LIVE_COPY[status]
+  return (
+    <Tooltip>
+      <TooltipTrigger
+        render={
+          <span
+            role="status"
+            tabIndex={0}
+            className="flex size-7 items-center justify-center rounded-md outline-none focus-visible:ring-2 focus-visible:ring-ring/30"
+          />
+        }
+      >
+        <span aria-hidden className={`size-2 rounded-full ${copy.dot}`} />
+        <span className="sr-only">{copy.text}</span>
+      </TooltipTrigger>
+      <TooltipContent side="bottom">{copy.text}</TooltipContent>
+    </Tooltip>
+  )
+}
