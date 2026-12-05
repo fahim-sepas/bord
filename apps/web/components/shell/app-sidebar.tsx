@@ -1,0 +1,280 @@
+"use client"
+
+import {
+  CaretUpDownIcon,
+  FunnelIcon,
+  GearIcon,
+  MoonIcon,
+  SignOutIcon,
+  SquaresFourIcon,
+  SunIcon,
+  TrashIcon,
+  TrayIcon,
+  UserCircleIcon,
+} from "@phosphor-icons/react"
+import { useQueryClient } from "@tanstack/react-query"
+import Link from "next/link"
+import { usePathname, useRouter, useSearchParams } from "next/navigation"
+import { useTheme } from "next-themes"
+import * as React from "react"
+
+import { UserAvatar } from "@/components/common/actor"
+import { ProjectMark } from "@/components/issue/pickers"
+import { Badge } from "@/components/ui/badge"
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuGroup,
+  DropdownMenuItem,
+  DropdownMenuLabel,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu"
+import {
+  Sidebar,
+  SidebarContent,
+  SidebarFooter,
+  SidebarGroup,
+  SidebarGroupContent,
+  SidebarGroupLabel,
+  SidebarHeader,
+  SidebarMenu,
+  SidebarMenuAction,
+  SidebarMenuBadge,
+  SidebarMenuButton,
+  SidebarMenuItem,
+  SidebarMenuSkeleton,
+  SidebarRail,
+} from "@/components/ui/sidebar"
+import { toast } from "@/components/ui/toast"
+import { api, errorMessage, isNotImplemented } from "@/lib/api"
+import { useDeleteSavedView, useInbox, useMe, useProjects, useSavedViews } from "@/lib/queries"
+
+function NavLink({
+  href,
+  active,
+  icon,
+  children,
+  badge,
+}: {
+  href: string
+  active: boolean
+  icon: React.ReactNode
+  children: React.ReactNode
+  badge?: React.ReactNode
+}) {
+  return (
+    <SidebarMenuItem>
+      <SidebarMenuButton
+        render={<Link href={href} aria-current={active ? "page" : undefined} />}
+        isActive={active}
+        tooltip={typeof children === "string" ? children : undefined}
+      >
+        {icon}
+        <span className="truncate">{children}</span>
+      </SidebarMenuButton>
+      {badge}
+    </SidebarMenuItem>
+  )
+}
+
+export function AppSidebar() {
+  const pathname = usePathname()
+  const search = useSearchParams()
+  const { data: projects, isPending: projectsPending } = useProjects()
+  const views = useSavedViews()
+  const inbox = useInbox(true)
+  const deleteView = useDeleteSavedView()
+  const unread = inbox.data?.length ?? 0
+  const layout = search.get("layout")
+
+  return (
+    <Sidebar collapsible="icon" variant="sidebar">
+      <SidebarHeader>
+        <UserMenu />
+      </SidebarHeader>
+      <SidebarContent>
+        <SidebarGroup>
+          <SidebarMenu>
+            <NavLink
+              href="/inbox"
+              active={pathname === "/inbox"}
+              icon={<TrayIcon />}
+              badge={
+                unread > 0 ? (
+                  <SidebarMenuBadge aria-label={`${unread} unread`}>
+                    {unread > 99 ? "99+" : unread}
+                  </SidebarMenuBadge>
+                ) : null
+              }
+            >
+              Inbox
+            </NavLink>
+            <NavLink href="/my-issues" active={pathname === "/my-issues"} icon={<UserCircleIcon />}>
+              My issues
+            </NavLink>
+            <NavLink href="/" active={pathname === "/"} icon={<SquaresFourIcon />}>
+              All issues
+            </NavLink>
+          </SidebarMenu>
+        </SidebarGroup>
+
+        <SidebarGroup>
+          <SidebarGroupLabel>Projects</SidebarGroupLabel>
+          <SidebarGroupContent>
+            <SidebarMenu>
+              {projectsPending
+                ? [0, 1].map((n) => (
+                    <SidebarMenuItem key={n}>
+                      <SidebarMenuSkeleton showIcon />
+                    </SidebarMenuItem>
+                  ))
+                : projects?.map((project) => {
+                    const href = `/projects/${project.key}`
+                    return (
+                      <NavLink
+                        key={project.id}
+                        href={layout === "board" && pathname === href ? `${href}?layout=board` : href}
+                        active={pathname === href}
+                        icon={<ProjectMark projectKey={project.key} />}
+                      >
+                        {project.name}
+                      </NavLink>
+                    )
+                  })}
+            </SidebarMenu>
+          </SidebarGroupContent>
+        </SidebarGroup>
+
+        <SidebarGroup>
+          <SidebarGroupLabel>Views</SidebarGroupLabel>
+          <SidebarGroupContent>
+            <SidebarMenu>
+              {views.isError ? (
+                <SidebarMenuItem>
+                  <p className="px-2 py-1 text-[0.6875rem] text-muted-foreground group-data-[collapsible=icon]:hidden">
+                    {isNotImplemented(views.error)
+                      ? "Saved views are coming soon."
+                      : "Couldn't load views."}
+                  </p>
+                </SidebarMenuItem>
+              ) : views.data?.length === 0 ? (
+                <SidebarMenuItem>
+                  <p className="px-2 py-1 text-[0.6875rem] text-muted-foreground group-data-[collapsible=icon]:hidden">
+                    Filter a list, then “Save view”.
+                  </p>
+                </SidebarMenuItem>
+              ) : (
+                views.data?.map((view) => (
+                  <SidebarMenuItem key={view.id}>
+                    <SidebarMenuButton
+                      render={<Link href={`/views/${view.id}`} />}
+                      isActive={pathname === `/views/${view.id}`}
+                      tooltip={view.name}
+                    >
+                      <FunnelIcon />
+                      <span className="truncate">{view.name}</span>
+                    </SidebarMenuButton>
+                    <SidebarMenuAction
+                      showOnHover
+                      aria-label={`Delete view ${view.name}`}
+                      onClick={() =>
+                        deleteView.mutate(view.id, {
+                          onSuccess: () => toast.success(`Deleted “${view.name}”`),
+                          onError: (e) => toast.error(errorMessage(e)),
+                        })
+                      }
+                    >
+                      <TrashIcon />
+                    </SidebarMenuAction>
+                  </SidebarMenuItem>
+                ))
+              )}
+            </SidebarMenu>
+          </SidebarGroupContent>
+        </SidebarGroup>
+      </SidebarContent>
+      <SidebarFooter>
+        <SidebarMenu>
+          <NavLink href="/settings" active={pathname.startsWith("/settings")} icon={<GearIcon />}>
+            Settings
+          </NavLink>
+        </SidebarMenu>
+      </SidebarFooter>
+      <SidebarRail />
+    </Sidebar>
+  )
+}
+
+function UserMenu() {
+  const { data: me } = useMe()
+  const { resolvedTheme, setTheme } = useTheme()
+  const router = useRouter()
+  const client = useQueryClient()
+  const user = me?.user
+
+  async function signOut() {
+    await api.dev.logout().catch(() => {})
+    client.clear()
+    router.replace("/login")
+  }
+
+  return (
+    <SidebarMenu>
+      <SidebarMenuItem>
+        <DropdownMenu>
+          <DropdownMenuTrigger
+            render={<SidebarMenuButton size="lg" aria-label="Account menu" />}
+          >
+            <span
+              aria-hidden
+              className="flex size-7 shrink-0 items-center justify-center rounded-md bg-foreground text-sm font-semibold text-background"
+            >
+              b
+            </span>
+            <span className="flex min-w-0 flex-1 flex-col text-left leading-tight">
+              <span className="truncate text-sm font-semibold">bord</span>
+              <span className="truncate text-[0.6875rem] text-muted-foreground">
+                {user ? `${user.displayName} · ${user.role}` : "…"}
+              </span>
+            </span>
+            <CaretUpDownIcon className="ml-auto text-muted-foreground" />
+          </DropdownMenuTrigger>
+          <DropdownMenuContent className="w-60" align="start">
+            {user ? (
+              <DropdownMenuGroup>
+                <DropdownMenuLabel className="flex items-center gap-2 text-foreground">
+                  <UserAvatar user={user} size="default" />
+                  <span className="flex min-w-0 flex-col">
+                    <span className="truncate font-medium">{user.displayName}</span>
+                    <span className="truncate text-muted-foreground">@{user.username}</span>
+                  </span>
+                  <Badge variant="outline" className="ml-auto">
+                    {user.role}
+                  </Badge>
+                </DropdownMenuLabel>
+              </DropdownMenuGroup>
+            ) : null}
+            <DropdownMenuSeparator />
+            <DropdownMenuItem onSelect={() => setTheme(resolvedTheme === "dark" ? "light" : "dark")}>
+              {resolvedTheme === "dark" ? <SunIcon /> : <MoonIcon />}
+              {resolvedTheme === "dark" ? "Light mode" : "Dark mode"}
+            </DropdownMenuItem>
+            <DropdownMenuItem render={<Link href="/settings/agent-keys" />}>
+              <GearIcon />
+              Agent keys
+            </DropdownMenuItem>
+            <DropdownMenuSeparator />
+            <DropdownMenuItem onSelect={() => void signOut()}>
+              <SignOutIcon />
+              Switch user
+              <span className="ml-auto rounded-sm bg-amber-500/15 px-1 text-[0.5625rem] font-semibold text-amber-700 uppercase dark:text-amber-300">
+                dev
+              </span>
+            </DropdownMenuItem>
+          </DropdownMenuContent>
+        </DropdownMenu>
+      </SidebarMenuItem>
+    </SidebarMenu>
+  )
+}
