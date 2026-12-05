@@ -1,4 +1,5 @@
 import type { Handlers } from "../http/router.ts"
+import { activityHandlers } from "./activity.ts"
 import { commentHandlers } from "./comments.ts"
 import { eventHandlers } from "./events.ts"
 import { identityHandlers } from "./identity.ts"
@@ -27,6 +28,7 @@ export const handlers: Handlers = {
   ...relationHandlers,
   ...commentHandlers,
   ...timelineHandlers,
+  ...activityHandlers,
   ...viewHandlers,
   ...eventHandlers,
   ...taskHandlers,

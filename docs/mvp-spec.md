@@ -81,8 +81,9 @@ Settled in a design review on 2026-12-05. Anything not listed here is out of MVP
 - **HTTP API** — source of truth; every client is a thin layer over it.
 - **Web UI** — home is a filterable list with saved views; per-project Kanban toggle; issue page
   as a thread timeline (description, comments, state changes, task progress, agent updates);
-  inbox (assignments, mentions, watched-issue changes, agent questions); live updates via
-  board's SSE feed. Search uses Postgres full-text.
+  inbox (assignments, mentions, watched-issue changes, agent questions); an activity feed of
+  what people and agents do across projects, live; live updates via board's SSE feed. Search
+  uses Postgres full-text.
 - **CLI** — issue commands (e.g. `bord issue create`), alongside board's `vb tasks` for tasks.
 - **MCP server + SKILL.md** — issue and task tools, plus a skill teaching agents the workflow
   and state machine.

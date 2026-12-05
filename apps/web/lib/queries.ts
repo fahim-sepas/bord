@@ -7,6 +7,8 @@ import {
   type QueryClient,
 } from "@tanstack/react-query"
 import type {
+  ActivityPage,
+  ActivityWho,
   Issue,
   IssueListQuery,
   Page,
@@ -37,6 +39,7 @@ export const keys = {
   agentKeys: (all?: boolean) => ["agentKeys", { all: !!all }] as const,
   agentKeysAll: ["agentKeys"] as const,
   webhooks: ["webhooks"] as const,
+  activity: (filter: ActivityFilter) => ["activity", filter] as const,
 }
 
 /** Follows `nextCursor` so a small team's whole list fits one query. */
@@ -293,4 +296,128 @@ export function useKnownLabels() {
     }
     return Array.from(labels).sort()
   }, [client, data])
+}
+
+// ── activity ───────────────────────────────────────────────────────────────
+
+export type ActivityFilter = { project: string | null; who: ActivityWho }
+
+/** Entries kept on the page; older ones fall off as new ones arrive. */
+const ACTIVITY_MAX = 500
+
+export type ActivityLive = "connecting" | "live" | "offline"
+
+/**
+ * The activity feed: the latest entries, then whatever happens next. Board's
+ * own SSE feed (`/api/board/events`, which also sees writes made on board
+ * directly) is the wake-up; each wake reads what came after the last cursor
+ * from `/api/v1/activity` and puts it on top.
+ */
+export function useActivity(filter: ActivityFilter, channel: string | null) {
+  const client = useQueryClient()
+  const key = keys.activity(filter)
+  const query = useQuery({
+    queryKey: key,
+    queryFn: ({ signal }) =>
+      api.activity.list(
+        { project: filter.project ?? undefined, who: filter.who, limit: 100 },
+        { signal }
+      ),
+    // Kept current by the stream below, not by refetching.
+    staleTime: Infinity,
+    refetchOnWindowFocus: false,
+  })
+  const [live, setLive] = React.useState<ActivityLive>("connecting")
+  // Ids of entries that arrived live, after the first read (the page fades them in).
+  const [arrived, setArrived] = React.useState<ReadonlySet<string>>(() => new Set())
+  const loaded = query.data !== undefined
+
+  React.useEffect(() => {
+    if (!loaded || !channel) return
+    const queryKey = keys.activity(filter)
+    const cursorNow = () => client.getQueryData<ActivityPage>(queryKey)?.cursor
+    if (!cursorNow()) return
+
+    let disposed = false
+    let running = false
+    let again = false
+    let timer: ReturnType<typeof setTimeout> | undefined
+
+    async function catchUp() {
+      if (running) {
+        again = true
+        return
+      }
+      running = true
+      try {
+        do {
+          again = false
+          const after = cursorNow()
+          if (!after) return
+          const page = await api.activity.list({
+            project: filter.project ?? undefined,
+            who: filter.who,
+            after,
+          })
+          if (disposed) return
+          let added: string[] = []
+          client.setQueryData<ActivityPage>(queryKey, (old) => {
+            if (!old || old.cursor !== after) return old
+            const seen = new Set(old.items.map((item) => item.id))
+            const fresh = page.items.filter((item) => !seen.has(item.id))
+            added = fresh.map((item) => item.id)
+            return { cursor: page.cursor, items: [...fresh, ...old.items].slice(0, ACTIVITY_MAX) }
+          })
+          if (added.length) setArrived((previous) => new Set([...previous, ...added]))
+        } while (again && !disposed)
+      } catch {
+        // The next event (or reconnect) tries again from the same cursor.
+      } finally {
+        running = false
+      }
+    }
+
+    // Board's SSE frames: `event: board` for a matching event, bare `id:`
+    // frames as the cursor moves past others. Only the former needs a read.
+    // No `after`: the stream starts at the head (or Last-Event-ID on a
+    // reconnect), and each open catches up from our own cursor, so nothing
+    // between the first read and the stream is lost.
+    let source: EventSource | null = null
+    let retry: ReturnType<typeof setTimeout> | undefined
+    const wake = () => {
+      clearTimeout(timer)
+      timer = setTimeout(() => void catchUp(), 150)
+    }
+    function connect() {
+      if (disposed) return
+      source = new EventSource(`/api/board/events?${new URLSearchParams({ channel: channel! })}`)
+      source.onopen = () => {
+        setLive("live")
+        void catchUp()
+      }
+      source.addEventListener("board", wake)
+      source.onerror = () => {
+        if (!source || source.readyState !== EventSource.CLOSED) {
+          setLive("connecting")
+          return
+        }
+        // Refused outright (signed out, server down): EventSource gives up, so retry slowly.
+        source.close()
+        setLive("offline")
+        retry = setTimeout(connect, 15_000)
+      }
+    }
+    connect()
+
+    return () => {
+      disposed = true
+      clearTimeout(timer)
+      clearTimeout(retry)
+      source?.close()
+    }
+    // `filter` is captured through its key; a new filter is a new feed.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [client, loaded, channel, filter.project, filter.who])
+
+  return { ...query, live, arrived }
 }

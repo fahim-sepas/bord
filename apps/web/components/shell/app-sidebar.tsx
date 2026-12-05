@@ -5,6 +5,7 @@ import {
   FunnelIcon,
   GearIcon,
   MoonIcon,
+  PulseIcon,
   SignOutIcon,
   SquaresFourIcon,
   SunIcon,
@@ -115,6 +116,9 @@ export function AppSidebar() {
             </NavLink>
             <NavLink href="/" active={pathname === "/"} icon={<SquaresFourIcon />}>
               All issues
+            </NavLink>
+            <NavLink href="/activity" active={pathname === "/activity"} icon={<PulseIcon />}>
+              Activity
             </NavLink>
           </SidebarMenu>
         </SidebarGroup>

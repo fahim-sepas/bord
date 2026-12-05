@@ -119,6 +119,7 @@ function Shell({ children }: { children: React.ReactNode }) {
   useShortcut("i", () => router.push("/inbox"), { description: "Go to inbox", when: afterG })
   useShortcut("m", () => router.push("/my-issues"), { description: "Go to my issues", when: afterG })
   useShortcut("a", () => router.push("/"), { description: "Go to all issues", when: afterG })
+  useShortcut("t", () => router.push("/activity"), { description: "Go to activity", when: afterG })
 
   return (
     <AppCommandsProvider value={commands}>

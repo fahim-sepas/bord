@@ -1,4 +1,5 @@
 import { z } from "zod"
+import { ActivityPage, ActivityQuery } from "./activity.ts"
 import {
   AgentKey,
   AgentKeyListQuery,
@@ -332,6 +333,14 @@ export const routes = {
     params: issueParams,
     query: TimelineQuery,
     response: Page(TimelineEntry),
+  }),
+  listActivity: route({
+    method: "GET",
+    path: "/api/v1/activity",
+    access: "any",
+    summary: "What people and agents did across projects, newest first (board's feed)",
+    query: ActivityQuery,
+    response: ActivityPage,
   }),
 
   // ── tasks (board tasks, proxied as the caller) ──────────────────────────

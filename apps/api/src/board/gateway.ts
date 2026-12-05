@@ -118,8 +118,10 @@ export class BoardActorClient {
    * One long-poll read of board's event feed (no `wait`): the matching events
    * after `after`, and the cursor it examined up to. Board scans a bounded
    * number of events per call, so read again from `cursor` until it stops moving.
+   * `last` (1–100, without `after`) answers the newest matching events instead,
+   * with the feed's end as `cursor`.
    */
-  async events(query: { after?: string; channel?: string; re?: string; label?: string[] }) {
+  async events(query: { after?: string; last?: number; channel?: string; re?: string; label?: string[] }) {
     return (await this.#call("GET", "/events", { query })) as { events: BoardEventView[]; cursor: string }
   }
 

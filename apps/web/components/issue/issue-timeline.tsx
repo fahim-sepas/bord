@@ -39,7 +39,7 @@ function Time({ at }: { at: string }) {
   )
 }
 
-function describeChange(change: FieldChange, users: Map<string, User>): React.ReactNode {
+export function describeChange(change: FieldChange, users: Map<string, User>): React.ReactNode {
   const { field, from, to } = change
   switch (field) {
     case "state":
@@ -103,7 +103,7 @@ function describeChange(change: FieldChange, users: Map<string, User>): React.Re
   }
 }
 
-function StateChip({ state }: { state: IssueState }) {
+export function StateChip({ state }: { state: IssueState }) {
   return (
     <span className="inline-flex items-center gap-1 font-medium text-foreground">
       <StateIcon state={state} className="size-3" />
@@ -112,7 +112,7 @@ function StateChip({ state }: { state: IssueState }) {
   )
 }
 
-const TASK_ICON = {
+export const TASK_ICON = {
   waiting: CircleDashedIcon,
   ready: PlusCircleIcon,
   claimed: HandGrabbingIcon,
@@ -122,7 +122,7 @@ const TASK_ICON = {
   canceled: XCircleIcon,
 } as const
 
-const TASK_TONE = {
+export const TASK_TONE = {
   waiting: "text-muted-foreground",
   ready: "text-sky-500",
   claimed: "text-amber-500",
