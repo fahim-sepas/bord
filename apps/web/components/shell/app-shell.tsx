@@ -22,6 +22,8 @@ import { SidebarInset, SidebarProvider, SidebarTrigger } from "@/components/ui/s
 import { Spinner } from "@/components/ui/spinner"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { errorMessage, isUnauthorized } from "@/lib/api"
+import { useAuthConfig } from "@/lib/auth"
+import { authClient } from "@/lib/auth-client"
 import { useMe } from "@/lib/queries"
 
 export function AppShell({ children }: { children: React.ReactNode }) {
@@ -36,7 +38,18 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   )
 }
 
+/**
+ * Keeps a better-auth session alive: the api only reads sessions, so the
+ * sliding expiry (and its refreshed cookie) comes from get-session, which
+ * useSession calls on mount and when the window regains focus.
+ */
+function SessionRefresh() {
+  authClient.useSession()
+  return null
+}
+
 function AuthGate({ children }: { children: React.ReactNode }) {
+  const { data: authConfig } = useAuthConfig()
   const me = useMe()
   const router = useRouter()
   const pathname = usePathname()
@@ -66,7 +79,12 @@ function AuthGate({ children }: { children: React.ReactNode }) {
       </div>
     )
   }
-  return children
+  return (
+    <>
+      {authConfig?.provider === "better-auth" ? <SessionRefresh /> : null}
+      {children}
+    </>
+  )
 }
 
 function Shell({ children }: { children: React.ReactNode }) {

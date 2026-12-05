@@ -12,9 +12,8 @@ import {
   TrayIcon,
   UserCircleIcon,
 } from "@phosphor-icons/react"
-import { useQueryClient } from "@tanstack/react-query"
 import Link from "next/link"
-import { usePathname, useRouter, useSearchParams } from "next/navigation"
+import { usePathname, useSearchParams } from "next/navigation"
 import { useTheme } from "next-themes"
 import * as React from "react"
 
@@ -47,7 +46,8 @@ import {
   SidebarRail,
 } from "@/components/ui/sidebar"
 import { toast } from "@/components/ui/toast"
-import { api, errorMessage, isNotImplemented } from "@/lib/api"
+import { errorMessage, isNotImplemented } from "@/lib/api"
+import { useAuthConfig, useSignOut } from "@/lib/auth"
 import { useDeleteSavedView, useInbox, useMe, useProjects, useSavedViews } from "@/lib/queries"
 
 function NavLink({
@@ -209,15 +209,9 @@ export function AppSidebar() {
 function UserMenu() {
   const { data: me } = useMe()
   const { resolvedTheme, setTheme } = useTheme()
-  const router = useRouter()
-  const client = useQueryClient()
+  const signOut = useSignOut()
+  const { data: authConfig } = useAuthConfig()
   const user = me?.user
-
-  async function signOut() {
-    await api.dev.logout().catch(() => {})
-    client.clear()
-    router.replace("/login")
-  }
 
   return (
     <SidebarMenu>
@@ -260,6 +254,10 @@ function UserMenu() {
               {resolvedTheme === "dark" ? <SunIcon /> : <MoonIcon />}
               {resolvedTheme === "dark" ? "Light mode" : "Dark mode"}
             </DropdownMenuItem>
+            <DropdownMenuItem render={<Link href="/settings/account" />}>
+              <UserCircleIcon />
+              Account
+            </DropdownMenuItem>
             <DropdownMenuItem render={<Link href="/settings/agent-keys" />}>
               <GearIcon />
               Agent keys
@@ -267,10 +265,12 @@ function UserMenu() {
             <DropdownMenuSeparator />
             <DropdownMenuItem onSelect={() => void signOut()}>
               <SignOutIcon />
-              Switch user
-              <span className="ml-auto rounded-sm bg-amber-500/15 px-1 text-[0.5625rem] font-semibold text-amber-700 uppercase dark:text-amber-300">
-                dev
-              </span>
+              {authConfig?.provider === "mock" ? "Switch user" : "Sign out"}
+              {authConfig?.provider === "mock" ? (
+                <span className="ml-auto rounded-sm bg-amber-500/15 px-1 text-[0.5625rem] font-semibold text-amber-700 uppercase dark:text-amber-300">
+                  dev
+                </span>
+              ) : null}
             </DropdownMenuItem>
           </DropdownMenuContent>
         </DropdownMenu>

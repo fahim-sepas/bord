@@ -20,6 +20,7 @@ import { api } from "@/lib/api"
 import { filterToQuery, type IssueFilter } from "@/lib/filters"
 
 export const keys = {
+  authConfig: ["auth-config"] as const,
   me: ["me"] as const,
   users: ["users"] as const,
   projects: ["projects"] as const,
