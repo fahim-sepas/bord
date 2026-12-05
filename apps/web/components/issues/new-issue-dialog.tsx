@@ -78,8 +78,7 @@ export function NewIssueDialog({
   if (open !== seenOpen) {
     setSeenOpen(open)
     if (open) setDraft(initialDraft(defaults, projects[0]?.id ?? null))
-  }
-  if (open && !draft.project && projects[0]) {
+  } else if (open && !draft.project && projects[0]) {
     setDraft((d) => ({ ...d, project: projects[0].id }))
   }
 

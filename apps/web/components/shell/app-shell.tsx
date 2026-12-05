@@ -92,12 +92,7 @@ function Shell({ children }: { children: React.ReactNode }) {
     description: "Command palette",
     allowInInput: true,
   })
-  // useShortcut kept calling the handler from its first render here, so go through a ref.
-  const newIssueRef = React.useRef(openNewIssueHere)
-  React.useEffect(() => {
-    newIssueRef.current = openNewIssueHere
-  })
-  useShortcut("c", () => newIssueRef.current(), { description: "New issue" })
+  useShortcut("c", openNewIssueHere, { description: "New issue" })
   useShortcut("/", () => setPaletteOpen(true), { description: "Search" })
   // "g" then a letter jumps, Linear-style; shortcuts have no sequences, so time the prefix.
   const goPressedAt = React.useRef(0)

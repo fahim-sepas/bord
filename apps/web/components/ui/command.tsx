@@ -109,7 +109,7 @@ function CommandEmpty({
 }: React.ComponentProps<typeof CommandPrimitive.CommandEmpty>) {
   return (
     <CommandPrimitive.CommandEmpty
-      className={cn("py-6 text-center text-xs/relaxed", className)}
+      className={cn("py-6 text-center text-xs/relaxed not-data-[empty]:hidden", className)}
       {...props}
     />
   )
