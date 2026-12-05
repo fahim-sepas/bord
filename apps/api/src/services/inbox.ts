@@ -18,8 +18,7 @@ const actorUsers = alias(users, "actor_users")
 export async function listInbox(db: Db, actor: Actor, query: ParsedQuery<"listInbox">) {
   const userId = actorUser(actor).id
   const where: SQL[] = [eq(inboxItems.userId, userId)]
-  if (query.unread === true) where.push(isNull(inboxItems.readAt))
-  if (query.unread === false) where.push(isNotNull(inboxItems.readAt))
+  if (query.unread) where.push(isNull(inboxItems.readAt))
   const limit = query.limit ?? 50
   const offset = decodeCursor(query.cursor)
   const rows = await db
