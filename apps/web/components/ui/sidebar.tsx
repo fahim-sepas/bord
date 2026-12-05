@@ -518,6 +518,10 @@ function SidebarMenuButton({
     tooltip?: string | React.ComponentProps<typeof TooltipContent>
   } & VariantProps<typeof sidebarMenuButtonVariants>) {
   const { isMobile, state } = useSidebar()
+  // Tooltips only help when the sidebar is collapsed to icons. Don't mount one
+  // otherwise: hiding it with the `hidden` attribute loses to the content's
+  // `inline-flex`, so an expanded sidebar showed every label as a stuck tooltip.
+  if (state !== "collapsed" || isMobile) tooltip = undefined
   const comp = renderElement(
     "button",
     mergeProps(
@@ -548,12 +552,7 @@ function SidebarMenuButton({
   return (
     <Tooltip>
       {comp}
-      <TooltipContent
-        side="right"
-        align="center"
-        hidden={state !== "collapsed" || isMobile}
-        {...tooltip}
-      />
+      <TooltipContent side="right" align="center" {...tooltip} />
     </Tooltip>
   )
 }
