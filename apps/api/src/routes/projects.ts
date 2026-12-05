@@ -1,5 +1,5 @@
 import type { Handlers } from "../http/router.ts"
-import { createProject, findProject, listProjects, toProject } from "../services/projects.ts"
+import { createProject, findProject, listProjects, toProject, updateProject } from "../services/projects.ts"
 
 export const projectHandlers = {
   async listProjects({ deps, actor, query }) {
@@ -10,5 +10,8 @@ export const projectHandlers = {
   },
   async getProject({ deps, actor, params }) {
     return toProject(await findProject(deps.db, actor, params.project))
+  },
+  async updateProject({ deps, actor, params, body }) {
+    return updateProject(deps.db, actor, params.project, body)
   },
 } satisfies Handlers
