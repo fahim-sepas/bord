@@ -73,7 +73,7 @@ export function mountContract(app: Hono<AppEnv>, handlers: Handlers, options: { 
 
 function checkAccess(access: string, actor: Actor | null) {
   if (access === "public") return
-  if (!actor) throw new ApiError("unauthorized", "no credentials: send x-bord-user, the dev cookie, or an agent key")
+  if (!actor) throw new ApiError("unauthorized", "not signed in: sign in, or send an agent key (Authorization: Bearer bord_ak_…)")
   if (access === "person" && actor.kind !== "user") throw new ApiError("forbidden", "people only: agents can't do this")
   if (access === "admin" && !isAdmin(actor)) throw new ApiError("forbidden", "admins only")
 }
