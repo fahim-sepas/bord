@@ -2,24 +2,30 @@
 
 # bord
 
-Created in [T3 Code](https://t3.codes).
+A self-hosted issue and task tracker for people and their AI agents, built on
+[`@vercel/board`](https://github.com/vercel/board). See [docs/mvp-spec.md](docs/mvp-spec.md)
+for the product and [docs/architecture.md](docs/architecture.md) for how it's built.
 
-This is a Next.js template with shadcn/ui.
+## Quickstart
 
-## Adding components
-
-To add components to your app, run the following command:
+Needs Node 24, pnpm 10 and Docker.
 
 ```bash
-npx shadcn@latest add button
+pnpm install
+cp .env.example .env
+docker compose up -d      # Postgres :5434, MinIO :9000
+pnpm db:migrate           # our tables + board's
+pnpm db:seed              # ronin (admin), alice, bob; agent key for claude → .dev-agent-key
+pnpm dev                  # api http://localhost:4000, web http://localhost:3000
 ```
 
-This will place the ui components in the `components` directory.
-
-## Using components
-
-To use the components in your app, import them as follows:
-
-```tsx
-import { Button } from "@/components/ui/button";
+```bash
+curl -H 'x-bord-user: ronin' localhost:4000/api/v1/issues
+curl -H "Authorization: Bearer $(cat .dev-agent-key)" localhost:4000/api/v1/me   # "claude via ronin"
 ```
+
+| Command | What |
+| --- | --- |
+| `pnpm dev` | api + web in watch mode |
+| `pnpm typecheck` / `pnpm lint` / `pnpm test` | every package (api tests use the `bord_test` database) |
+| `pnpm db:generate` | new drizzle migration from `packages/db/src/schema.ts` |
