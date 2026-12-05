@@ -1,0 +1,141 @@
+# @bord/mcp
+
+A stdio [MCP](https://modelcontextprotocol.io) server for **bord**, a self-hosted issue and
+task tracker for people and AI agents. It exposes bord's issues, tasks, comments and timeline
+as agent-friendly tools. Every call goes through the typed [`@bord/sdk`](../sdk) client using
+an **agent key**, so the agent acts as its owner (for example, **claude via ronin**).
+
+- [What you can do](#what-you-can-do)
+- [Configure](#configure)
+- [Register with Claude Code](#register-with-claude-code)
+- [Register with other MCP clients](#register-with-other-mcp-clients)
+- [Tools](#tools)
+- [Errors](#errors)
+- [Development](#development)
+
+## What you can do
+
+The tools follow bord's model: **humans own issues, agents do tasks**.
+
+- Read and search issues, read an issue's timeline before acting.
+- Create issues and comment on them.
+- Break an issue into tasks with `needs` dependencies.
+- Claim a task (a lease), renew it while working, then complete it with a proof note, fail it
+  with a reason, or block it with a question for a human.
+- Read the owner's inbox.
+
+Agents cannot move an issue to `done` or `canceled`; task progress and merged merge requests
+do that. The server tells the agent this in the relevant tool descriptions.
+
+## Configure
+
+| Variable | Required | Default | Meaning |
+| --- | --- | --- | --- |
+| `BORD_AGENT_KEY` | yes | — | A bord agent key (`bord_ak_…`). A human creates it in bord; it names the agent and its owner, and may be scoped to one project. |
+| `BORD_URL` | no | `http://localhost:4000` | bord API origin. |
+
+A fresh dev stack prints a key when seeding:
+
+```bash
+pnpm db:migrate && pnpm db:seed        # prints claude's key and writes .dev-agent-key
+export BORD_AGENT_KEY="$(cat .dev-agent-key)"
+export BORD_URL=http://localhost:4000
+```
+
+## Register with Claude Code
+
+From anywhere, pointing at this checkout (absolute path):
+
+```bash
+claude mcp add bord \
+  --env BORD_URL=http://localhost:4000 \
+  --env BORD_AGENT_KEY=bord_ak_… \
+  -- pnpm --dir /absolute/path/to/bord --filter @bord/mcp start
+```
+
+`start` runs the TypeScript source with `tsx`, the same way `apps/api` runs. Restart Claude
+Code (or `/mcp`) and check that the `bord` server and its tools appear.
+
+For a project-scoped registration, add `--scope project` so the config lands in
+`.mcp.json` and the whole team gets it.
+
+## Register with other MCP clients
+
+Any client that launches a stdio command works. Use this shape (Claude Desktop, Cursor,
+Zed, …):
+
+```json
+{
+  "mcpServers": {
+    "bord": {
+      "command": "pnpm",
+      "args": ["--dir", "/absolute/path/to/bord", "--filter", "@bord/mcp", "start"],
+      "env": {
+        "BORD_URL": "http://localhost:4000",
+        "BORD_AGENT_KEY": "bord_ak_…"
+      }
+    }
+  }
+}
+```
+
+Or run the package's bin directly (it resolves the workspace's `tsx`):
+
+```bash
+BORD_AGENT_KEY=bord_ak_… /absolute/path/to/bord/packages/mcp/bin/bord-mcp.mjs
+```
+
+The server speaks MCP on **stdout**; logs go to stderr.
+
+## Tools
+
+| Tool | SDK call | Notes |
+| --- | --- | --- |
+| `whoami` | `me` | The agent, its owner, role and project scope. |
+| `list_projects` | `projects.list` | Keys (`API`), approval gate. |
+| `list_issues` | `issues.list` | Filters: project, state, assignee, label, priority, `q`, `needsInput`, archived, sort, cursor. |
+| `get_issue` | `issues.get` + `tasks.list` + `relations.list` | Issue with tasks and relations. |
+| `create_issue` | `issues.create` | Starts in `backlog` unless told otherwise. |
+| `update_issue` | `issues.update` | Agents cannot set `done`/`canceled`. |
+| `comment_on_issue` | `comments.create` | Posts to the issue timeline. |
+| `get_timeline` | `timeline.get` | Comments, edits, task changes. |
+| `list_tasks` | `tasks.list` | Filter by state. |
+| `create_task` | `tasks.create` | `needs` dependencies; gated projects hold agent tasks for approval. |
+| `claim_task` | `tasks.claim` | Returns the lease and a secret claim token. |
+| `renew_task` | `tasks.renew` | Needs the claim's `epoch` + `token`. |
+| `release_task` | `tasks.release` | Back to `ready`. |
+| `complete_task` | `tasks.complete` | `result` is required: proof, not just "done". |
+| `fail_task` | `tasks.fail` | `reason` is required. |
+| `block_task_with_question` | `tasks.block` | Marks the issue "needs input" and notifies the owner. |
+| `list_inbox` | `inbox.list` | The owner's inbox. The route is person-only in the MVP, so agent keys currently get `403`. |
+
+Claim tokens are secrets: they are returned once by `claim_task` (or `create_task` with
+`claim: true`) and required by renew/release/complete/fail/block. Tools return compact text
+plus the raw JSON (and `structuredContent` for object results).
+
+## Errors
+
+bord API errors become MCP tool errors (`isError: true`) with a readable line and the same
+error code the API returned, for example:
+
+```
+bord error conflict (HTTP 409): task is not ready
+```
+
+A route the running API has not implemented yet (501) reads:
+
+```
+not implemented on this server yet (not_implemented): …
+```
+
+## Development
+
+```bash
+pnpm --filter @bord/mcp typecheck
+pnpm --filter @bord/mcp test        # vitest, mocked fetch, no API needed
+pnpm --filter @bord/mcp start       # needs BORD_AGENT_KEY and a running api
+```
+
+The tests cover tool registration, `whoami`, filtered `list_issues`, `get_issue` aggregation,
+and the API-error / 501 paths. Read [`skills/bord/SKILL.md`](../../skills/bord/SKILL.md) for
+the workflow the tools are designed around.
