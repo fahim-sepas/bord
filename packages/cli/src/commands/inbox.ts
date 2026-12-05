@@ -16,7 +16,7 @@ export const inboxCommands: Command[] = [
     path: ["inbox"],
     summary: "List your inbox (newest first)",
     details: [
-      "Inbox items are for people: assignments, mentions, watched-issue changes,\nagent questions (needs_input), and task results. Agent keys get 403.\nMark items read with: bord inbox read <id>.",
+      "Inbox items are per person: assignments, mentions, watched-issue changes,\nagent questions (needs_input), and task results. An agent key reads its\nowner's inbox. Mark items read with: bord inbox read <id>.",
     ],
     options: [
       flag("--unread", "Unread items only"),
@@ -57,7 +57,7 @@ export const inboxCommands: Command[] = [
     path: ["inbox", "read"],
     summary: "Mark inbox items read (or unread)",
     details: [
-      "Pass one or more item ids, or --all for the whole inbox. --unread marks\nthem unread again. People only.",
+      "Pass one or more item ids, or --all for the whole inbox. --unread marks\nthem unread again. An agent key marks its owner's items.",
     ],
     positionals: [
       {

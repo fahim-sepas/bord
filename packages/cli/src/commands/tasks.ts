@@ -462,13 +462,23 @@ export const taskCommands: Command[] = [
         variadic: true,
       },
     ],
+    options: [
+      opt("--answer", "Reply to the agent's question, or - for stdin", {
+        valueName: "text",
+      }),
+    ],
     examples: [
-      'bord tasks unblock 1843 "Land it on main; the release branch is frozen."',
+      'bord tasks unblock 1843 --answer "Land it on main; the release branch is frozen."',
+      'bord tasks unblock 1843 "Land it on main."',
       "bord tasks unblock 1843",
     ],
     run: async (ctx, args) => {
       const taskId = positional(args, 0)
-      const answer = await trailingText(ctx, args, 1)
+      const flagAnswer = argString(args, "answer")
+      const answer =
+        flagAnswer === undefined
+          ? await trailingText(ctx, args, 1)
+          : ((await textOrStdin(ctx, flagAnswer)) ?? "")
       const body = answer === "" ? {} : { answer }
       const task = await ctx.client.tasks.unblock(taskId, body)
       if (ctx.json) {

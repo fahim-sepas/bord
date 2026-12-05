@@ -21,7 +21,12 @@ import {
 } from "../args.ts"
 import { nameLookup } from "../context.ts"
 import { isNotImplemented, UsageError } from "../errors.ts"
-import { formatIssueDetail, formatIssueTable, plural } from "../output.ts"
+import {
+  formatIssueDetail,
+  formatIssueTable,
+  formatTimeline,
+  plural,
+} from "../output.ts"
 import { requiredOption, textOrStdin } from "./shared.ts"
 
 const ESTIMATES = [1, 2, 3, 5, 8] as const
@@ -228,6 +233,53 @@ export const issueCommands: Command[] = [
         ctx.out(
           `(timeline: showing the last ${recentTimeline.length} of 200 loaded entries; more history exists)`
         )
+      }
+    },
+  },
+
+  {
+    path: ["issues", "timeline"],
+    summary: "Show an issue's timeline: comments, edits and task changes",
+    details: [
+      "The timeline is the issue's board thread merged with its tasks' state\nchanges, oldest first. System entries (derived state, board's own task\nevents) are shown as \"bord\". Use --json for the raw page.",
+    ],
+    positionals: [
+      {
+        name: "issue",
+        description: "Issue key (API-12) or id",
+        required: true,
+      },
+    ],
+    options: [
+      opt("--limit", "Page size, 1–200 (default 100)", { valueName: "n" }),
+      opt("--cursor", "Cursor from a previous page", { valueName: "cursor" }),
+    ],
+    examples: [
+      "bord issues timeline API-12",
+      "bord issues timeline API-12 --limit 20 --json",
+    ],
+    run: async (ctx, args) => {
+      const ref = positional(args, 0)
+      const query: { limit?: number; cursor?: string } = {}
+      const limit = argInteger(args, "limit", "--limit")
+      if (limit !== undefined) query.limit = limit
+      const cursor = argString(args, "cursor")
+      if (cursor !== undefined && cursor !== "") query.cursor = cursor
+
+      const page = await ctx.client.timeline.get(ref, query)
+      if (ctx.json) {
+        ctx.out(JSON.stringify(page, null, 2))
+        return
+      }
+      if (page.items.length === 0) {
+        ctx.out("No timeline entries.")
+        return
+      }
+      const directory = await ctx.users()
+      ctx.out(formatTimeline(page.items, nameLookup(directory)))
+      if (page.nextCursor) {
+        ctx.out("")
+        ctx.out(`next page: --cursor ${page.nextCursor}`)
       }
     },
   },
