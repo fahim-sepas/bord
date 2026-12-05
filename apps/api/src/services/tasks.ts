@@ -188,7 +188,7 @@ export function systemBoard(team: Board) {
       return (await response.json()) as TasksPage
     },
     async reply(id: string, input: { text: string; labels?: Record<string, string>; key?: string }) {
-      await team.reply(id, { text: input.text, labels: input.labels, id: input.key })
+      return team.reply(id, { text: input.text, labels: input.labels, id: input.key })
     },
   }
 }

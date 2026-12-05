@@ -36,6 +36,8 @@ export const TimelineEntry = z.discriminatedUnion("kind", [
     at: Timestamp,
     actor: ActorRef.nullable(),
     changes: z.array(FieldChange),
+    /** Why the change happened, for derived edits ("a task was claimed"). */
+    note: z.string().nullable().optional(),
   }),
   z.object({
     kind: z.literal("task_event"),

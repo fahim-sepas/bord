@@ -39,7 +39,9 @@ export function renderText(text: string, actors: Map<string, ActorRef | null>): 
   return text.replace(STORED_MENTION, (whole, id: string) => {
     const ref = actors.get(id)
     if (!ref) return whole
-    return ref.kind === "user" ? `@${ref.username}` : `@${ref.ownerUsername}/${ref.agentName}`
+    if (ref.kind === "user") return `@${ref.username}`
+    if (ref.kind === "agent") return `@${ref.ownerUsername}/${ref.agentName}`
+    return `@${ref.name}`
   })
 }
 

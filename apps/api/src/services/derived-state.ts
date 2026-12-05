@@ -22,6 +22,7 @@
  */
 import { type BordEventData, type BordEventType, issueKey, TASK_APPROVAL_KIND } from "@bord/contracts"
 import { type Db, eventLog, issues, projects, type Tx } from "@bord/db"
+import type { MessageView } from "@vercel/board"
 import { eq } from "drizzle-orm"
 import type { Actor } from "../auth/types.ts"
 import { actorColumns } from "./actors.ts"
@@ -138,13 +139,23 @@ export async function applyDerivedState(
 
   if (result.threadId) {
     const key = issueKey(found.projectKey, found.number)
-    await deps.board
-      .reply(result.threadId, {
+    let message: MessageView | null = null
+    try {
+      message = await deps.board.reply(result.threadId, {
         text: noteText(key, result.changes, result.note),
         labels: { "bord.event": "issue.updated", "bord.cause": "derived" },
         key: `bord-derived-${result.eventId}`,
       })
-      .catch((error: unknown) => console.warn(`[bord] couldn't post the derived change of ${key}:`, error))
+    } catch (error) {
+      console.warn(`[bord] couldn't post the derived change of ${key}:`, error)
+    }
+    // getTimeline joins a thread event to its diff by board message id.
+    if (message) {
+      await deps.db
+        .update(eventLog)
+        .set({ messageId: message.id })
+        .where(eq(eventLog.id, result.eventId))
+    }
   }
   return { eventId: result.eventId, changes: result.changes, note: result.note }
 }

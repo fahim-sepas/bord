@@ -31,11 +31,33 @@ export const AgentActorRef = z.object({
 })
 export type AgentActorRef = z.infer<typeof AgentActorRef>
 
+/**
+ * bord itself, for writes no person or agent made: derived state changes and
+ * board's own events (`task.ready` when a dependency completes, lease expiry).
+ * Rendered as "bord".
+ */
+export const SystemActorRef = z.object({
+  kind: z.literal("system"),
+  /** Stable machine name, e.g. "bord". */
+  name: z.string(),
+  /** What people read, e.g. "bord". */
+  displayName: z.string(),
+})
+export type SystemActorRef = z.infer<typeof SystemActorRef>
+
 export const ActorRef = z.discriminatedUnion("kind", [
   UserActorRef,
   AgentActorRef,
+  SystemActorRef,
 ])
 export type ActorRef = z.infer<typeof ActorRef>
+
+/** The actor for bord's own writes: derived issue state and board's own events. */
+export const BORD_SYSTEM_ACTOR: SystemActorRef = {
+  kind: "system",
+  name: "bord",
+  displayName: "bord",
+}
 
 /** Agent names are board profile names: a letter, then up to 31 letters, digits or hyphens. */
 export const AgentName = z

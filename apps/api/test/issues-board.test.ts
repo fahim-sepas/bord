@@ -95,7 +95,10 @@ describe("issue create → board thread", () => {
 
     const thread = await boardThread(alice.id, issue.boardThreadId!)
     expect(thread.message.author).toMatchObject({ kind: "agent", name: "claude", handle: "ronin/claude", via: { name: "ronin" } })
-    expect(thread.message.by).toMatchObject({ actor: issue.createdBy.boardActorId })
+    expect(issue.createdBy.kind).toBe("agent")
+    if (issue.createdBy.kind === "agent") {
+      expect(thread.message.by).toMatchObject({ actor: issue.createdBy.boardActorId })
+    }
   })
 
   it("numbers each project separately and filters the list", async () => {
