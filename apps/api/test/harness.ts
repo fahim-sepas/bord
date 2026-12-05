@@ -1,0 +1,58 @@
+import { agentKeys, createDb, users, type UserRow } from "@bord/db"
+import { createBordClient } from "@bord/sdk"
+import { createApp } from "../src/app.ts"
+import { generateAgentKey } from "../src/auth/agent-keys.ts"
+import { createAuthProvider } from "../src/auth/index.ts"
+import { createBoardService } from "../src/board/index.ts"
+import { loadConfig } from "../src/config.ts"
+
+/**
+ * The real api (Hono app, mock auth, board on Postgres) against the test
+ * database, driven in-process through the SDK: no port, no network.
+ */
+export async function startApi() {
+  const config = loadConfig({
+    ...process.env,
+    DATABASE_URL: process.env.TEST_DATABASE_URL,
+    BORD_BOARD_URL: "http://bord.test/api/board",
+    BOARD_AUTO_MIGRATE: "false",
+  })
+  const { db, close: closeDb } = createDb(config.databaseUrl, { max: 5 })
+  const board = createBoardService(config, db)
+  const auth = createAuthProvider(config, db)
+  const app = createApp({ config, db, auth, board })
+
+  const fetch: typeof globalThis.fetch = (input, init) => Promise.resolve(app.fetch(new Request(input, init)))
+  const base = "http://bord.test"
+
+  return {
+    app,
+    db,
+    board,
+    /** An SDK client acting as a person. */
+    as: (user: UserRow) => createBordClient({ baseUrl: base, userId: user.id, fetch }),
+    /** An SDK client acting as an agent. */
+    asAgent: (key: string) => createBordClient({ baseUrl: base, agentKey: key, fetch }),
+    anonymous: () => createBordClient({ baseUrl: base, fetch }),
+    /** Raw request to the app (e.g. board's own HTTP under /api/board). */
+    request: (path: string, init: RequestInit = {}) => app.fetch(new Request(base + path, init)),
+    async user(username: string, role: "admin" | "member" = "member") {
+      const [row] = await db
+        .insert(users)
+        .values({ username, displayName: username, role })
+        .onConflictDoUpdate({ target: users.username, set: { role } })
+        .returning()
+      return row!
+    },
+    async agentKey(owner: UserRow, name: string, projectId: string | null = null) {
+      const { key, prefix, hashedKey } = generateAgentKey()
+      await db.insert(agentKeys).values({ name, ownerUserId: owner.id, projectId, prefix, hashedKey })
+      return key
+    },
+    async stop() {
+      await board.close()
+      await closeDb()
+    },
+  }
+}
+export type TestApi = Awaited<ReturnType<typeof startApi>>

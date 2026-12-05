@@ -1,0 +1,30 @@
+{
+  "name": "@bord/api",
+  "version": "0.0.1",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "tsx watch --env-file-if-exists=../../.env src/main.ts",
+    "start": "tsx --env-file-if-exists=../../.env src/main.ts",
+    "seed": "tsx --env-file-if-exists=../../.env src/seed.ts",
+    "board:migrate": "tsx --env-file-if-exists=../../.env src/board/migrate.ts",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@bord/contracts": "workspace:*",
+    "@bord/db": "workspace:*",
+    "@aws-sdk/client-s3": "^3.1185.0",
+    "@hono/node-server": "^2.1.11",
+    "@vercel/board": "0.64.0",
+    "drizzle-orm": "^0.45.4",
+    "hono": "^4.13.23",
+    "pg": "^8.23.1",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@bord/sdk": "workspace:*",
+    "@types/pg": "^8.23.1",
+    "tsx": "^4.23.15"
+  }
+}
