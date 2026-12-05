@@ -19,7 +19,8 @@ import { Spinner } from "@/components/ui/spinner"
 import { safeNext, useAuthConfig } from "@/lib/auth"
 import { authClient, authErrorMessage } from "@/lib/auth-client"
 
-const USERNAME = /^[a-zA-Z0-9_.]{2,32}$/
+/** bord's username rule (`Username` in @bord/contracts), before lowercasing. */
+const USERNAME = /^[a-zA-Z][a-zA-Z0-9_-]{0,31}$/
 const MIN_PASSWORD = 8
 
 export function SignUp() {
@@ -40,7 +41,7 @@ export function SignUp() {
 
   const usernameError =
     touched && !USERNAME.test(form.username.trim())
-      ? "2–32 letters, numbers, dots or underscores."
+      ? "Start with a letter, then letters, digits, _ or - (up to 32)."
       : null
   const passwordError =
     touched && form.password.length < MIN_PASSWORD

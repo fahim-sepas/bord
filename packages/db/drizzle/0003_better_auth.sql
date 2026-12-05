@@ -35,8 +35,13 @@ CREATE TABLE "bord"."verifications" (
 	"updated_at" timestamp with time zone DEFAULT now() NOT NULL
 );
 --> statement-breakpoint
--- Existing people without an email get a placeholder: better-auth requires one.
-UPDATE "bord"."users" SET "email" = "username" || '@bord.local' WHERE "email" IS NULL;--> statement-breakpoint
+-- better-auth requires a unique email and looks it up lowercased. Lowercase
+-- existing ones; people without one, or whose email an earlier person already
+-- has, get a placeholder from their (unique) username.
+UPDATE "bord"."users" SET "email" = lower("email") WHERE "email" IS NOT NULL;--> statement-breakpoint
+UPDATE "bord"."users" AS u SET "email" = u."username" || '@bord.local'
+WHERE u."email" IS NULL
+   OR EXISTS (SELECT 1 FROM "bord"."users" AS o WHERE o."email" = u."email" AND o."id" < u."id");--> statement-breakpoint
 ALTER TABLE "bord"."users" ALTER COLUMN "email" SET NOT NULL;--> statement-breakpoint
 ALTER TABLE "bord"."users" ADD COLUMN "email_verified" boolean DEFAULT false NOT NULL;--> statement-breakpoint
 ALTER TABLE "bord"."users" ADD COLUMN "updated_at" timestamp with time zone DEFAULT now() NOT NULL;--> statement-breakpoint

@@ -2,6 +2,7 @@ import { Hono } from "hono"
 import { logger } from "hono/logger"
 import { AUTH_BASE_PATH } from "./auth/index.ts"
 import { BOARD_BASE_PATH } from "./board/index.ts"
+import { appOrigins } from "./config.ts"
 import type { AppEnv, Deps } from "./deps.ts"
 import { ApiError } from "./http/errors.ts"
 import { mountContract } from "./http/router.ts"
@@ -15,6 +16,24 @@ export function createApp(deps: Deps, options: { log?: boolean } = {}) {
   // sign-out, sessions, passwords). They manage sessions themselves.
   const authHandler = deps.auth.handler?.bind(deps.auth)
   if (authHandler) app.on(["GET", "POST"], `${AUTH_BASE_PATH}/*`, (c) => authHandler(c.req.raw))
+
+  // CSRF for our API and board: a write that authenticates by cookie must come
+  // from the app itself. SameSite=Lax stops cross-site posts but not sibling
+  // subdomains (same-site). /api/auth/* has better-auth's own checks; bearer
+  // (agent key) requests carry no ambient credentials.
+  const origins = appOrigins(deps.config)
+  app.use("/api/*", async (c, next) => {
+    const method = c.req.method
+    const write = method !== "GET" && method !== "HEAD" && method !== "OPTIONS"
+    if (write && c.req.header("cookie") && !c.req.header("authorization") && !c.req.path.startsWith(`${AUTH_BASE_PATH}/`)) {
+      const site = c.req.header("sec-fetch-site")
+      const origin = c.req.header("origin")
+      if ((site && site !== "same-origin" && site !== "none") || (origin && !origins.has(origin))) {
+        throw new ApiError("forbidden", "cross-site request refused: use the bord app, or an agent key")
+      }
+    }
+    await next()
+  })
 
   // Resolve who the request is, once, for our API and for board.
   app.use(async (c, next) => {

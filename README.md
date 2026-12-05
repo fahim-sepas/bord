@@ -20,7 +20,8 @@ pnpm dev                  # api http://localhost:4000, web http://localhost:3000
 ```
 
 Sign in at http://localhost:3000/login as `ronin` / `bord-dev-password` (or alice, bob).
-Auth is [better-auth](https://better-auth.com) with username + password; agents use agent keys:
+Auth is [better-auth](https://better-auth.com) with username + password; `pnpm user <username>`
+creates a person or resets a password from the server. Agents use agent keys:
 
 ```bash
 curl -H "Authorization: Bearer $(cat .dev-agent-key)" localhost:4000/api/v1/me   # "claude via ronin"

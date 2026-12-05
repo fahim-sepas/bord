@@ -7,6 +7,7 @@
     "dev": "tsx watch --env-file-if-exists=../../.env src/main.ts",
     "start": "tsx --env-file-if-exists=../../.env src/main.ts",
     "seed": "tsx --env-file-if-exists=../../.env src/seed.ts",
+    "user": "tsx --env-file-if-exists=../../.env src/user.ts",
     "board:migrate": "tsx --env-file-if-exists=../../.env src/board/migrate.ts",
     "typecheck": "tsc --noEmit",
     "test": "vitest run"

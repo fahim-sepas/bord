@@ -10,12 +10,17 @@ export type Config = {
   betterAuth: {
     /** Signs session cookies. Unset: a dev-only fallback; the api refuses to start in production. */
     secret: string | undefined
-    /** Public origin people reach the app on (the web, which proxies /api/*). */
-    url: string
+    /** Public origin people reach the app on (the web, which proxies /api/*). Required in production. */
+    url: string | undefined
     /** Extra origins allowed to call /api/auth/* (comma-separated in env). */
     trustedOrigins: string[]
     /** Whether anyone can create an account at /api/auth/sign-up/email. */
     allowSignUp: boolean
+    /**
+     * Header carrying the client's IP, set (overwritten, single value) by the
+     * reverse proxy in front of the web. Rate limits and session IPs key off it.
+     */
+    clientIpHeader: string
   }
   s3: {
     endpoint: string | undefined
@@ -28,6 +33,27 @@ export type Config = {
 }
 
 export type AuthMode = "better-auth" | "mock"
+
+const DEV_APP_URL = "http://localhost:3000"
+
+/** The app's public URL (BETTER_AUTH_URL); a localhost default outside production. */
+export function appUrl(config: Config): string {
+  if (config.betterAuth.url) return config.betterAuth.url
+  if (process.env.NODE_ENV === "production") throw new Error("BETTER_AUTH_URL is not set (the public URL of the web app)")
+  return DEV_APP_URL
+}
+
+/** Origins allowed to make cookie-authenticated writes: the app plus BETTER_AUTH_TRUSTED_ORIGINS. */
+export function appOrigins(config: Config): Set<string> {
+  const origins = [appUrl(config), ...config.betterAuth.trustedOrigins].flatMap((value) => {
+    try {
+      return [new URL(value).origin]
+    } catch {
+      return []
+    }
+  })
+  return new Set(origins)
+}
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   const port = Number(env.PORT ?? 4000)
@@ -47,12 +73,13 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     auth,
     betterAuth: {
       secret: env.BETTER_AUTH_SECRET || env.AUTH_SECRET || undefined,
-      url: (env.BETTER_AUTH_URL ?? "http://localhost:3000").replace(/\/+$/, ""),
+      url: env.BETTER_AUTH_URL?.replace(/\/+$/, "") || undefined,
       trustedOrigins: (env.BETTER_AUTH_TRUSTED_ORIGINS ?? "")
         .split(",")
         .map((origin) => origin.trim())
         .filter(Boolean),
       allowSignUp: (env.BORD_AUTH_ALLOW_SIGNUP ?? (production ? "false" : "true")) === "true",
+      clientIpHeader: (env.BORD_CLIENT_IP_HEADER ?? "x-real-ip").toLowerCase(),
     },
     s3: {
       endpoint: env.S3_ENDPOINT || undefined,

@@ -107,11 +107,23 @@ interface AuthProvider {
 - `x-bord-user` is rejected (401) so a dev habit can't fail open.
 - The first person to sign up on an empty install becomes `admin`; later ones are `member`.
   Sign-up is open in dev and closed in production unless `BORD_AUTH_ALLOW_SIGNUP=true`.
-- Hardening: better-auth's origin check on cookie requests, its rate limits in production
-  (3 sign-in attempts / 10 s per IP, from `x-forwarded-for`), plus our `hooks.before` refusing
-  cross-site `/sign-in/*` and `/sign-up/*` (login CSRF; the username endpoint isn't covered by
-  better-auth's own Fetch-Metadata check). `BETTER_AUTH_SECRET` is required in production.
-- `pnpm db:seed` gives ronin/alice/bob the password `bord-dev-password` (`BORD_SEED_PASSWORD`).
+  **`pnpm user <username> [--name … --email … --role admin]`** creates a person or resets a
+  password (random, printed once, or `--password-stdin`) and signs them out everywhere; it's how
+  the first admin gets in on a closed install.
+- Usernames follow the contract's `Username` (`^[a-z][a-z0-9_-]{0,31}$`, lowercased first) and
+  are immutable; better-auth's `/update-user` is disabled (profile edits will be our own route).
+- Hardening: better-auth's origin check on cookie requests to `/api/auth/*`; our
+  `hooks.before` refusing cross-site `/sign-in/*` and `/sign-up/*` (login CSRF; the username
+  endpoint isn't covered by better-auth's own Fetch-Metadata check); and in `app.ts` a CSRF guard
+  for **every cookie-authenticated write** under `/api/` (`Sec-Fetch-Site` must be same-origin,
+  `Origin` must be the app's: `BETTER_AUTH_URL` + `BETTER_AUTH_TRUSTED_ORIGINS`).
+  `BETTER_AUTH_SECRET` and `BETTER_AUTH_URL` are required in production.
+- **Rate limits** (production: 3 sign-in attempts / 10 s per client IP) key off
+  `BORD_CLIENT_IP_HEADER` (default `x-real-ip`). Next's rewrite forwards no client IP, so the
+  reverse proxy in front of the web must set that header, overwriting any client value. Without
+  one, every client shares one bucket; with a header clients can set, limits are bypassable.
+- `pnpm db:seed` (dev only; refused in production) gives ronin/alice/bob the password
+  `bord-dev-password` (`BORD_SEED_PASSWORD`).
 - `GET /api/v1/auth/config` (public) tells the web which login page to render.
 
 **`mock`** — `auth/mock.ts`, for tests and quick scripts; refused when `NODE_ENV=production`:

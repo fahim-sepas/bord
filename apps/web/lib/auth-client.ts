@@ -26,7 +26,7 @@ export function authErrorMessage(
     case "USERNAME_TOO_SHORT":
     case "USERNAME_TOO_LONG":
     case "INVALID_USERNAME":
-      return "Usernames are 2–32 letters, numbers, dots or underscores."
+      return "Usernames start with a letter, then letters, digits, _ or - (up to 32)."
     case "USER_ALREADY_EXISTS":
     case "USER_ALREADY_EXISTS_USE_ANOTHER_EMAIL":
       return "An account with that email already exists."

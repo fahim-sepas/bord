@@ -1,10 +1,11 @@
+import { Username } from "@bord/contracts"
 import { accounts, type Db, sessions, users, uuidv7, verifications } from "@bord/db"
 import { betterAuth } from "better-auth"
 import { drizzleAdapter } from "better-auth/adapters/drizzle"
 import { APIError, createAuthMiddleware } from "better-auth/api"
 import { username } from "better-auth/plugins/username"
 import { count, eq } from "drizzle-orm"
-import type { Config } from "../config.ts"
+import { appUrl, type Config } from "../config.ts"
 import { ApiError } from "../http/errors.ts"
 import { authenticateAgentKey } from "./agent-keys.ts"
 import { DEV_USER_HEADER } from "./mock.ts"
@@ -28,12 +29,12 @@ export const AUTH_BASE_PATH = "/api/auth"
  */
 export function createBetterAuth(config: Config, db: Db) {
   const production = process.env.NODE_ENV === "production"
-  const { secret, url, trustedOrigins, allowSignUp } = config.betterAuth
+  const { secret, trustedOrigins, allowSignUp, clientIpHeader } = config.betterAuth
   if (production && !secret) throw new Error("BETTER_AUTH_SECRET is not set (generate one: openssl rand -base64 32)")
 
   return betterAuth({
     appName: "bord",
-    baseURL: url,
+    baseURL: appUrl(config),
     basePath: AUTH_BASE_PATH,
     secret: secret ?? DEV_SECRET,
     trustedOrigins,
@@ -56,6 +57,9 @@ export function createBetterAuth(config: Config, db: Db) {
       maxPasswordLength: 128,
       revokeSessionsOnPasswordReset: true,
     },
+    // Profile edits go through our own API (none yet); better-auth's would let
+    // people rename themselves (their board handle) or set any avatar URL.
+    disabledPaths: ["/update-user"],
     session: {
       expiresIn: 60 * 60 * 24 * 30, // 30 days
       updateAge: 60 * 60 * 24, // slide the expiry at most once a day
@@ -63,16 +67,22 @@ export function createBetterAuth(config: Config, db: Db) {
     advanced: {
       cookiePrefix: "bord",
       database: { generateId: () => uuidv7() },
-      // The api sits behind the web's /api proxy (and later a reverse proxy).
-      ipAddress: { ipAddressHeaders: ["x-forwarded-for", "x-real-ip"] },
+      // The web's /api proxy forwards no client IP, so the reverse proxy in
+      // front must set this header (overwriting any client value). Without it
+      // every client shares one rate-limit bucket.
+      ipAddress: { ipAddressHeaders: [clientIpHeader] },
     },
     plugins: [
       username({
         // One name: `users.username` is what @mentions, board handles and agent
-        // owners ("claude via ronin") use. Normalized to lowercase.
+        // owners ("claude via ronin") use. Lowercased, then held to the
+        // contract's rule so every user stays a valid `User`.
         displayUsername: false,
-        minUsernameLength: 2,
+        immutableUsername: true,
+        minUsernameLength: 1,
         maxUsernameLength: 32,
+        usernameValidator: (name) => Username.safeParse(name).success,
+        validationOrder: { username: "post-normalization" },
       }),
     ],
     hooks: {

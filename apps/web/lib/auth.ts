@@ -16,9 +16,19 @@ export function useAuthConfig() {
   })
 }
 
-/** Only allow same-site paths as a post-login destination. */
+/**
+ * A post-login destination, only ever a path on this origin. Browsers read
+ * `/\evil.com` or `/<tab>/evil.com` as another host, so parse it the way they do.
+ */
 export function safeNext(raw: string | null | undefined) {
-  return raw?.startsWith("/") && !raw.startsWith("//") ? raw : "/"
+  if (!raw || !raw.startsWith("/") || /[\\\u0000-\u001f]/.test(raw)) return "/"
+  try {
+    const base = "http://bord.invalid"
+    const url = new URL(raw, base)
+    return url.origin === base ? `${url.pathname}${url.search}${url.hash}` : "/"
+  } catch {
+    return "/"
+  }
 }
 
 /** Ends the session (whichever provider), drops cached data, goes to /login. */

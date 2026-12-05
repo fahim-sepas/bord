@@ -93,6 +93,29 @@ describe("better-auth", () => {
     expect((await post("/api/auth/sign-in/username", body, { "sec-fetch-site": "same-origin" })).status).toBe(200)
   })
 
+  it("refuses cookie-authenticated writes from another site (CSRF)", async () => {
+    const cookie = cookieOf(await signUp("gina"))
+    const create = (headers: Record<string, string>) =>
+      api.request("/api/v1/agent-keys", {
+        method: "POST",
+        headers: { "content-type": "application/json", cookie, ...headers },
+        body: JSON.stringify({ name: "exfil" }),
+      })
+    expect((await create({ origin: "https://evil.example" })).status).toBe(403)
+    expect((await create({ origin: ORIGIN, "sec-fetch-site": "same-site" })).status).toBe(403)
+    expect((await create({ origin: ORIGIN, "sec-fetch-site": "same-origin" })).status).toBe(201)
+  })
+
+  it("holds usernames to bord's rule and keeps them immutable", async () => {
+    expect((await signUp("john.doe")).status).toBe(400)
+    expect((await signUp("9lives")).status).toBe(400)
+    const cookie = cookieOf(await signUp("Hank"))
+    const update = await post("/api/auth/update-user", { username: "root", image: "https://evil.example/p.png" }, { cookie })
+    expect(update.status).toBe(404)
+    const [row] = await api.db.select().from(users).where(eq(users.username, "hank"))
+    expect(row?.avatarUrl).toBeNull()
+  })
+
   it("refuses sign-up without a username, and ignores a role in the body", async () => {
     const noUsername = await post("/api/auth/sign-up/email", {
       email: "nouser@bord.test",

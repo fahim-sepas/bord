@@ -117,6 +117,9 @@ async function freshAgentKey(db: Db, owner: UserRow, name: string) {
 }
 
 async function main() {
+  if (process.env.NODE_ENV === "production") {
+    throw new Error("db:seed is for development: it sets well-known passwords. Use `pnpm user` to create accounts.")
+  }
   const config = loadConfig()
   const { db, close } = createDb(config.databaseUrl)
   const board = createBoardService(config, db)
@@ -124,7 +127,8 @@ async function main() {
     await board.backend.migrate()
     const people = await upsertUsers(db)
     const password = process.env.BORD_SEED_PASSWORD || "bord-dev-password"
-    for (const person of people.values()) await setPassword(db, person, password)
+    // Only the seeded people: never reset an account someone created.
+    for (const { username } of PEOPLE) await setPassword(db, people.get(username)!, password)
     const ronin = people.get("ronin")!
     const { key, row: claudeKey } = await freshAgentKey(db, ronin, "claude")
     const claude: Actor = { kind: "agent", agentKeyId: claudeKey.id, agentName: "claude", owner: ronin, projectScope: null }
