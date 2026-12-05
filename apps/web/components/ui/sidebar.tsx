@@ -22,6 +22,7 @@ import {
 } from "@/components/ui/sheet"
 import { Skeleton } from "@/components/ui/skeleton"
 import {
+  createTooltipController,
   Tooltip,
   TooltipContent,
   TooltipTrigger,
@@ -43,7 +44,15 @@ type SidebarContextProps = {
   setOpenMobile: (open: boolean) => void
   isMobile: boolean
   toggleSidebar: () => void
+  /** One tooltip shared by every menu button, so moving between icons hands it over instead of closing and reopening. */
+  tooltip: SidebarTooltipController
 }
+
+type SidebarTooltip = {
+  children?: React.ReactNode
+  side?: "top" | "right" | "bottom" | "left"
+}
+type SidebarTooltipController = ReturnType<typeof createTooltipController<SidebarTooltip>>
 
 const SidebarContext = React.createContext<SidebarContextProps | null>(null)
 
@@ -115,6 +124,7 @@ function SidebarProvider({
   // We add a state so that we can do data-state="expanded" or "collapsed".
   // This makes it easier to style the sidebar with Tailwind classes.
   const state = open ? "expanded" : "collapsed"
+  const [tooltip] = React.useState(() => createTooltipController<SidebarTooltip>())
 
   const contextValue = React.useMemo<SidebarContextProps>(
     () => ({
@@ -125,8 +135,9 @@ function SidebarProvider({
       openMobile,
       setOpenMobile,
       toggleSidebar,
+      tooltip,
     }),
-    [state, open, setOpen, isMobile, openMobile, setOpenMobile, toggleSidebar]
+    [state, open, setOpen, isMobile, openMobile, setOpenMobile, toggleSidebar, tooltip]
   )
 
   return (
@@ -148,6 +159,13 @@ function SidebarProvider({
       >
         {children}
       </div>
+      {state === "collapsed" && !isMobile ? (
+        <Tooltip controller={tooltip}>
+          <TooltipContent side="right" align="center">
+            {(s) => (s.payload as SidebarTooltip | undefined)?.children}
+          </TooltipContent>
+        </Tooltip>
+      ) : null}
     </SidebarContext.Provider>
   )
 }
@@ -517,11 +535,15 @@ function SidebarMenuButton({
     isActive?: boolean
     tooltip?: string | React.ComponentProps<typeof TooltipContent>
   } & VariantProps<typeof sidebarMenuButtonVariants>) {
-  const { isMobile, state } = useSidebar()
-  // Tooltips only help when the sidebar is collapsed to icons. Don't mount one
+  const { isMobile, state, tooltip: sharedTooltip } = useSidebar()
+  // Tooltips only help when the sidebar is collapsed to icons. Don't attach one
   // otherwise: hiding it with the `hidden` attribute loses to the content's
   // `inline-flex`, so an expanded sidebar showed every label as a stuck tooltip.
   if (state !== "collapsed" || isMobile) tooltip = undefined
+  // Every button triggers the provider's one shared tooltip, so moving between
+  // icons moves the tooltip instead of fading one out while the next fades in.
+  const payload: SidebarTooltip | undefined =
+    typeof tooltip === "string" ? { children: tooltip } : tooltip ? { children: tooltip.children as React.ReactNode } : undefined
   const comp = renderElement(
     "button",
     mergeProps(
@@ -536,25 +558,10 @@ function SidebarMenuButton({
       },
       props
     ),
-    !tooltip ? render : <TooltipTrigger render={render} />
+    !payload ? render : <TooltipTrigger controller={sharedTooltip} payload={payload} render={render} />
   )
 
-  if (!tooltip) {
-    return comp
-  }
-
-  if (typeof tooltip === "string") {
-    tooltip = {
-      children: tooltip,
-    }
-  }
-
-  return (
-    <Tooltip>
-      {comp}
-      <TooltipContent side="right" align="center" {...tooltip} />
-    </Tooltip>
-  )
+  return comp
 }
 
 function SidebarMenuAction({
