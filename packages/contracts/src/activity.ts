@@ -52,8 +52,9 @@ export const ActivityEntry = z.discriminatedUnion("kind", [
     ...base,
     kind: z.literal("message"),
     /**
-     * Where it was posted: a comment in the issue's thread, a reply in one of
-     * its tasks' threads, or a thread of its own in the project channel.
+     * Where it was posted: a comment in the issue's thread, a reply in a
+     * task's thread, or anywhere else in the project channel (a thread of its
+     * own, or a reply in one).
      */
     thread: z.enum(["issue", "task", "channel"]),
     task: ActivityTask.nullable(),
@@ -100,5 +101,7 @@ export const ActivityPage = z.object({
    * what comes next; it isn't a page cursor (the feed can't page back).
    */
   cursor: z.string(),
+  /** With `after`: the read stopped before the feed's end. Read again from `cursor`. */
+  more: z.boolean(),
 })
 export type ActivityPage = z.infer<typeof ActivityPage>

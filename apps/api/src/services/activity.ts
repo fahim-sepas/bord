@@ -1,5 +1,6 @@
 import {
   type ActivityEntry,
+  type ActivityPage,
   type ActivityIssue,
   type ActivityProject,
   type ActivityTask,
@@ -12,7 +13,7 @@ import {
 } from "@bord/contracts"
 import { type Db, eventLog, issues, projects } from "@bord/db"
 import type { BoardEventView, MessageView } from "@vercel/board"
-import { inArray } from "drizzle-orm"
+import { and, inArray } from "drizzle-orm"
 import type { Actor } from "../auth/types.ts"
 import type { BoardActorClient } from "../board/gateway.ts"
 import type { BoardService } from "../board/index.ts"
@@ -28,6 +29,10 @@ const PROJECTS_SUBTREE = "projects/"
 const LAST_MAX = 100
 /** Forward reads (`after`) scan ≈200 events per call; stop after this many calls. */
 const MAX_FORWARD_PAGES = 10
+/** Board thread reads in flight at once, per request (board's pool is small). */
+const ROOT_READS = 4
+/** Task roots remembered across requests. */
+const ROOT_CACHE_MAX = 5_000
 
 /**
  * The activity feed: board's event feed over the project channels, read as
@@ -39,7 +44,7 @@ export async function listActivity(
   deps: { db: Db; board: BoardService },
   actor: Actor,
   query: ParsedQuery<"listActivity">
-): Promise<{ items: ActivityEntry[]; cursor: string }> {
+): Promise<ActivityPage> {
   const gateway = deps.board.gateway.as(actor)
   const scope = actor.kind === "agent" ? actor.projectScope : null
   const projectRef = query.project ?? scope
@@ -47,13 +52,18 @@ export async function listActivity(
 
   let events: BoardEventView[]
   let cursor: string
+  let more = false
   if (query.after) {
     events = []
     cursor = query.after
+    more = true
     for (let page = 0; page < MAX_FORWARD_PAGES; page++) {
       const read = await gateway.events({ after: cursor, channel })
       events.push(...read.events)
-      if (read.cursor === cursor) break
+      if (read.cursor === cursor) {
+        more = false
+        break
+      }
       cursor = read.cursor
     }
   } else {
@@ -70,7 +80,7 @@ export async function listActivity(
     items = items.filter((entry) => actorOf(entry)?.kind === kind)
   }
   if (!query.after) items = items.slice(0, query.limit)
-  return { items, cursor }
+  return { items, cursor, more }
 }
 
 function actorOf(entry: ActivityEntry): ActorRef | null {
@@ -78,20 +88,25 @@ function actorOf(entry: ActivityEntry): ActorRef | null {
 }
 
 /** What an event is about, before anything is resolved. */
-type Raw =
-  | { kind: "issue_created"; event: BoardEventView; message: MessageView }
-  | { kind: "issue_updated"; event: BoardEventView; message: MessageView }
-  | { kind: "message"; event: BoardEventView; message: MessageView }
-  | { kind: "task_event"; event: BoardEventView; message: MessageView }
+type Raw = { kind: ActivityEntry["kind"]; event: BoardEventView; message: MessageView }
 
-function classify(event: BoardEventView): Raw | null {
+function isTaskRoot(message: MessageView) {
+  return message.re === null && (!!message.task || message.labels["bord.kind"] === "task")
+}
+
+/**
+ * `taskIds`: tasks created in the same batch. Read forward, a task root's
+ * `message.posted` comes before its `task.created`, so it doesn't say it's a
+ * task yet.
+ */
+function classify(event: BoardEventView, taskIds: Set<string>): Raw | null {
   const message = event.message
   if (!message) return null
   if (event.type === "message.posted") {
     if (message.deleted) return null
     if (message.re === null) {
       // A task root shows as its `task.created`.
-      if (message.task) return null
+      if (isTaskRoot(message) || taskIds.has(message.id)) return null
       if (message.labels["bord.kind"] === "issue") return { kind: "issue_created", event, message }
       return { kind: "message", event, message }
     }
@@ -102,9 +117,31 @@ function classify(event: BoardEventView): Raw | null {
   return null
 }
 
+/** A task's root message, as far as the feed needs it. Never changes once it's a task. */
+type TaskRoot = { id: string; channel: string; title: string; labels: Record<string, string> }
+
+const taskRootCache = new Map<string, TaskRoot>()
+
+function rememberTaskRoot(message: MessageView): TaskRoot {
+  const root = { id: message.id, channel: message.channel, title: firstLine(message.text), labels: message.labels }
+  taskRootCache.delete(root.id)
+  taskRootCache.set(root.id, root)
+  if (taskRootCache.size > ROOT_CACHE_MAX) taskRootCache.delete(taskRootCache.keys().next().value!)
+  return root
+}
+
+/** Runs `work` over `items`, at most `limit` at a time. */
+async function inBatches<T>(items: T[], limit: number, work: (item: T) => Promise<void>) {
+  for (let i = 0; i < items.length; i += limit) await Promise.all(items.slice(i, i + limit).map(work))
+}
+
 /**
  * `live`: the events were read forward, each with its message as the event
  * left it. Otherwise (`last`) board answers each with its message as it is now.
+ *
+ * Labels on board are anyone's to write, so an issue is taken from them only
+ * when it belongs to the project whose channel the message is in, and an
+ * issue's creation or edit only from its own thread.
  */
 async function toEntries(
   db: Db,
@@ -112,11 +149,19 @@ async function toEntries(
   events: BoardEventView[],
   { live }: { live: boolean }
 ): Promise<ActivityEntry[]> {
-  const raws = events.flatMap((event) => classify(event) ?? [])
+  const taskIds = new Set(events.flatMap((e) => (e.type === "task.created" && e.message ? [e.message.id] : [])))
+  const raws = events.flatMap((event) => classify(event, taskIds) ?? [])
   if (raws.length === 0) return []
 
-  // Replies carry no issue label: find their thread root, an issue's (in our
-  // table) or a task's (on board).
+  // Task roots: the batch's own task events carry them; others come from the
+  // cache or, once, from board.
+  const taskRoots = new Map<string, TaskRoot>()
+  for (const raw of raws) {
+    if (raw.kind === "task_event" && raw.message.re === null) taskRoots.set(raw.message.id, rememberTaskRoot(raw.message))
+  }
+
+  // Replies carry no issue label: their thread root says which issue, an
+  // issue's root (in our table) or a task's (on board).
   const replyRoots = [...new Set(raws.flatMap((r) => (r.message.re ? [r.message.re] : [])))]
   const issueByRoot = new Map<string, string>()
   if (replyRoots.length) {
@@ -126,52 +171,92 @@ async function toEntries(
       .where(inArray(issues.boardThreadId, replyRoots))
     for (const row of rows) if (row.root) issueByRoot.set(row.root, row.id)
   }
-  const taskRoots = new Map<string, MessageView>()
-  await Promise.all(
-    replyRoots
-      .filter((root) => !issueByRoot.has(root))
-      .map(async (root) => {
-        try {
-          const thread = await gateway.thread(root, { limit: 1 })
-          taskRoots.set(root, thread.message)
-        } catch {
-          // Gone, or out of the caller's reach: the entry keeps no issue.
-        }
-      })
-  )
+  const unknown: string[] = []
+  for (const root of replyRoots) {
+    if (issueByRoot.has(root) || taskRoots.has(root)) continue
+    const cached = taskRootCache.get(root)
+    if (cached) taskRoots.set(root, cached)
+    else unknown.push(root)
+  }
+  await inBatches(unknown, ROOT_READS, async (root) => {
+    try {
+      const { message } = await gateway.thread(root, { limit: 1 })
+      // A reply under a plain post isn't in a task.
+      if (isTaskRoot(message)) taskRoots.set(root, rememberTaskRoot(message))
+    } catch {
+      // Gone, or out of the caller's reach: the entry keeps no task.
+    }
+  })
 
-  const issueIdOf = (raw: Raw): string | null => {
+  const projectRows = await db.select({ id: projects.id, key: projects.key, channel: projects.boardChannel }).from(projects)
+  const projectByChannel = new Map(projectRows.map((p) => [p.channel, p]))
+
+  const claimedIssueOf = (raw: Raw): string | null => {
     const own = raw.message.labels[TASK_ISSUE_LABEL]
     if (own) return own
     const root = raw.message.re
     if (!root) return null
     return issueByRoot.get(root) ?? taskRoots.get(root)?.labels[TASK_ISSUE_LABEL] ?? null
   }
-
-  const issueIds = [...new Set(raws.flatMap((r) => issueIdOf(r) ?? []))]
-  const issueRows = issueIds.length
+  const claimed = [...new Set(raws.flatMap((r) => claimedIssueOf(r) ?? []))]
+  const issueRows = claimed.length
     ? await db
-        .select({ id: issues.id, number: issues.number, title: issues.title, projectId: issues.projectId })
+        .select({
+          id: issues.id,
+          number: issues.number,
+          title: issues.title,
+          projectId: issues.projectId,
+          root: issues.boardThreadId,
+        })
         .from(issues)
-        .where(inArray(issues.id, issueIds))
+        .where(inArray(issues.id, claimed))
     : []
-  const projectRows = await db.select({ id: projects.id, key: projects.key, channel: projects.boardChannel }).from(projects)
-  const projectById = new Map(projectRows.map((p) => [p.id, p]))
-  const projectByChannel = new Map(projectRows.map((p) => [p.channel, p]))
   const issueById = new Map(issueRows.map((row) => [row.id, row]))
 
-  const updates = raws.filter((r) => r.kind === "issue_updated").map((r) => r.message.id)
+  /** The entry's project (its channel's) and issue (only one of that project). */
+  const placeOf = (raw: Raw) => {
+    const projectRow = projectByChannel.get(raw.message.channel)
+    const project: ActivityProject | null = projectRow ? { id: projectRow.id, key: projectRow.key } : null
+    const issueId = claimedIssueOf(raw)
+    const row = issueId ? issueById.get(issueId) : undefined
+    let issue: ActivityIssue | null = null
+    if (row && projectRow && row.projectId === projectRow.id) {
+      issue = { id: row.id, key: issueKey(projectRow.key, row.number), title: row.title }
+    } else if (issueId && !row && projectRow) {
+      // Hard-deleted since: board's copy still says which issue it was.
+      const root = raw.message.re ? taskRoots.get(raw.message.re) : undefined
+      const key = raw.message.labels["bord.key"] ?? root?.labels["bord.key"]
+      if (key?.startsWith(`${projectRow.key}-`)) issue = { id: issueId, key, title: null }
+    }
+    return { project, issue, row: issue && issue.title !== null ? row : undefined }
+  }
+
+  const places = raws.map((raw) => {
+    const place = placeOf(raw)
+    // An issue is created by its root and edited in its own thread; anything
+    // else that says so is a message.
+    let kind = raw.kind
+    if (kind === "issue_created" && (!place.issue || (place.row && place.row.root !== raw.message.id))) kind = "message"
+    if (kind === "issue_updated" && (!place.issue || (place.row && place.row.root !== raw.message.re))) kind = "message"
+    return { ...raw, kind, ...place }
+  })
+
+  const updates = places.filter((p) => p.kind === "issue_updated" && p.issue)
   const diffs = updates.length
     ? await db
         .select({ messageId: eventLog.messageId, data: eventLog.data })
         .from(eventLog)
-        .where(inArray(eventLog.messageId, updates))
+        .where(
+          and(
+            inArray(eventLog.issueId, [...new Set(updates.map((p) => p.issue!.id))]),
+            inArray(eventLog.messageId, updates.map((p) => p.message.id))
+          )
+        )
     : []
   const diffOf = new Map(diffs.map((d) => [d.messageId!, d.data]))
 
   const actors = await resolveBoardActors(db, [
     ...actorIdsOf(raws.map((r) => r.message)),
-    ...[...taskRoots.values()].map((m) => m.by.actor),
     ...raws.flatMap((r) => eventActor(r.event) ?? []),
   ])
   // Board's own code (`board:client`, watchers) and events with no author are bord's.
@@ -181,23 +266,9 @@ async function toEntries(
   }
 
   const out: ActivityEntry[] = []
-  for (const raw of raws) {
-    const { event, message } = raw
-    const issueId = issueIdOf(raw)
-    const row = issueId ? issueById.get(issueId) : undefined
-    const projectRow = row ? projectById.get(row.projectId) : projectByChannel.get(message.channel)
-    const project: ActivityProject | null = projectRow ? { id: projectRow.id, key: projectRow.key } : null
-    let issue: ActivityIssue | null = null
-    if (issueId && row && projectRow) {
-      issue = { id: issueId, key: issueKey(projectRow.key, row.number), title: row.title }
-    } else if (issueId) {
-      // Hard-deleted since: board's copy still says which issue it was.
-      const key = message.labels["bord.key"] ?? (message.re ? taskRoots.get(message.re)?.labels["bord.key"] : undefined)
-      if (key) issue = { id: issueId, key, title: null }
-    }
+  for (const { kind, event, message, project, issue } of places) {
     const base = { id: event.cursor, at: event.createdAt, project, issue }
-
-    switch (raw.kind) {
+    switch (kind) {
       case "issue_created":
         out.push({ ...base, kind: "issue_created", actor: who(message.by.actor) })
         break
@@ -215,11 +286,12 @@ async function toEntries(
       }
       case "message": {
         const root = message.re ? taskRoots.get(message.re) : undefined
-        const task: ActivityTask | null = root ? { id: root.id, title: firstLine(root.text) } : null
+        const task: ActivityTask | null = root && root.channel === message.channel ? { id: root.id, title: root.title } : null
+        const inIssueThread = message.re !== null && issueByRoot.has(message.re) && issue !== null
         out.push({
           ...base,
           kind: "message",
-          thread: message.re === null ? "channel" : root ? "task" : "issue",
+          thread: task ? "task" : inIssueThread ? "issue" : "channel",
           task,
           message: toComment(message, actors),
         })

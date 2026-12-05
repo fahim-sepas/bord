@@ -259,7 +259,7 @@ const SKELETON_ROWS = ["one", "two", "three", "four", "five", "six"]
 export function ActivityView() {
   const router = useRouter()
   const search = useSearchParams()
-  const { data: projects = [] } = useProjects()
+  const { data: projects = [], isPending: projectsPending } = useProjects()
   const users = useUserMap()
 
   // Filters live in the URL so a filtered feed can be linked.
@@ -277,14 +277,16 @@ export function ActivityView() {
 
   const channel = project ? (projects.find((p) => p.key === project)?.boardChannel ?? null) : "projects/"
   const filter = React.useMemo(() => ({ project, who }), [project, who])
-  const activity = useActivity(filter, channel)
+  // A project in the URL is only known once projects load: wait rather than show every project first.
+  const { query: activity, live: liveState, arrived } = useActivity(filter, channel, !(projectParam && projectsPending))
   const entries = activity.data?.items ?? []
+  const arrivedShown = entries.filter((entry) => arrived.has(entry.id)).length
 
   const projectItems = [
     { value: "all", label: "All projects" },
     ...projects.map((p) => ({ value: p.key, label: `${p.key} · ${p.name}` })),
   ]
-  const live = LIVE_COPY[activity.live]
+  const live = LIVE_COPY[liveState]
 
   return (
     <div className="flex h-full min-h-0 flex-col">
@@ -328,6 +330,9 @@ export function ActivityView() {
       </header>
 
       <div className="flex min-h-0 flex-1 flex-col overflow-y-auto">
+        <p role="status" className="sr-only">
+          {arrivedShown > 0 ? `${arrivedShown} new ${arrivedShown === 1 ? "entry" : "entries"}` : ""}
+        </p>
         {activity.isPending ? (
           <div className="flex flex-col" aria-busy>
             {SKELETON_ROWS.map((row) => (
@@ -349,14 +354,15 @@ export function ActivityView() {
               <EmptyMedia variant="icon">
                 <PulseIcon />
               </EmptyMedia>
-              <EmptyTitle>Nothing yet</EmptyTitle>
+              <EmptyTitle>Nothing recent</EmptyTitle>
               <EmptyDescription>
-                Comments, edits, task claims and agent messages show up here as they happen.
+                Nothing matches in the latest activity. Comments, edits, task claims and agent
+                messages show up here as they happen; older history is on each issue’s page.
               </EmptyDescription>
             </EmptyHeader>
           </Empty>
         ) : (
-          <div aria-live="polite" aria-relevant="additions">
+          <div>
             {groupByDay(entries).map((group) => (
               <section key={group.key}>
                 <div className="sticky top-0 z-10 bg-muted/80 px-4 py-1.5 backdrop-blur md:px-6">
@@ -369,13 +375,13 @@ export function ActivityView() {
                     key={entry.id}
                     entry={entry}
                     users={users}
-                    fresh={activity.arrived.has(entry.id)}
+                    fresh={arrived.has(entry.id)}
                   />
                 ))}
               </section>
             ))}
             <p className="px-4 py-4 text-center text-[0.6875rem] text-muted-foreground md:px-6">
-              Showing the latest activity. Older history is on each issue’s page.
+              That’s the most recent activity. Older history is on each issue’s page.
             </p>
           </div>
         )}

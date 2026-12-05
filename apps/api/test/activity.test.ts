@@ -108,8 +108,43 @@ describe("activity", () => {
     expect(next.items.map(summary)).toEqual(["message by alice", "message by claude via ronin"])
     expect(next.items[0]).toMatchObject({ thread: "task", task: { id: taskId } })
     expect(next.cursor).not.toBe(cursor)
+    expect(next.more).toBe(false)
+
+    // Read forward, a new task's root post comes before its task.created: one entry, not two.
+    const { task } = await api.asAgent(claudeKey).tasks.create(issue.key, { text: "Follow-up" })
+    const created = await api.as(ronin).activity.list({ project: "ACT", after: next.cursor })
+    expect(created.items.map(summary)).toEqual(["task_event:task.created by claude via ronin"])
+    expect(created.items[0]).toMatchObject({ task: { id: task.id, title: "Follow-up" }, issue: { key: issue.key } })
 
     await expect(api.as(ronin).activity.list({ after: "garbage" })).rejects.toMatchObject({ status: 400 })
+  })
+
+  it("calls a reply under a plain post a channel message, not a task reply", async () => {
+    const { cursor } = await api.as(ronin).activity.list({ project: "ACT" })
+    const post = await boardPost(alice, { channel: "projects/act", text: "Lunch?" })
+    await boardPost(ronin, { re: post.id, text: "Yes" })
+    const page = await api.as(ronin).activity.list({ project: "ACT", after: cursor })
+    expect(page.items[0]).toMatchObject({ kind: "message", thread: "channel", task: null, issue: null })
+  })
+
+  it("takes an issue from board labels only within the message's own project", async () => {
+    const secret = await api.as(ronin).issues.create({ project: "ACX", title: "Top secret" })
+    const { cursor } = await api.as(ronin).activity.list({ project: "ACT" })
+    // Anyone can put any label on their own post.
+    await boardPost(alice, { channel: "projects/act", text: "look", labels: { "bord.issue": secret.id } })
+    await boardPost(alice, {
+      channel: "projects/act",
+      text: "fake",
+      labels: { "bord.kind": "issue", "bord.issue": issue.id, "bord.key": issue.key },
+    })
+    await boardPost(alice, { re: taskId, text: "fake edit", labels: { "bord.event": "issue.updated" } })
+    const page = await api.as(ronin).activity.list({ project: "ACT", after: cursor })
+    expect(page.items.map((e) => [e.kind, e.project?.key, e.issue?.key ?? null])).toEqual([
+      ["message", "ACT", issue.key], // a reply in a task thread, not an edit
+      ["message", "ACT", issue.key], // same project: linked, but not the issue's root, so not its creation
+      ["message", "ACT", null], // ACX's issue stays out of ACT's feed
+    ])
+    expect(JSON.stringify(page)).not.toContain("Top secret")
   })
 
   it("keeps a project-scoped agent to its project", async () => {
