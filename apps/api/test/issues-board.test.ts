@@ -144,7 +144,8 @@ describe("issue create → board thread", () => {
 describe("contract enforcement", () => {
   it("401 without credentials, 403 for agents on person routes", async () => {
     await expect(api.anonymous().issues.list()).rejects.toMatchObject({ status: 401, code: "unauthorized" })
-    await expect(api.asAgent(claudeKey).inbox.list()).rejects.toMatchObject({ status: 403, code: "forbidden" })
+    // Inbox is `any` (an agent reads its owner's); a saved view is still person-only.
+    await expect(api.asAgent(claudeKey).views.list()).rejects.toMatchObject({ status: 403, code: "forbidden" })
     await expect(api.asAgent("bord_ak_nope").me()).rejects.toBeInstanceOf(BordApiError)
   })
 
