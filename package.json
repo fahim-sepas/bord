@@ -13,6 +13,7 @@
     "db:generate": "pnpm --filter @bord/db generate",
     "db:migrate": "pnpm --filter @bord/db migrate && pnpm --filter @bord/api board:migrate",
     "db:seed": "pnpm --filter @bord/api seed",
+    "user": "pnpm --silent --filter @bord/api user",
     "typecheck": "pnpm -r typecheck",
     "lint": "pnpm -r lint",
     "test": "pnpm -r test",

@@ -31,10 +31,10 @@ pnpm install
 cp .env.example .env
 docker compose up -d
 pnpm db:migrate        # bord schema (drizzle), then board's schema.sql
-pnpm db:seed           # users ronin/alice/bob, claude's agent key (.dev-agent-key), API + WEB issues
+pnpm db:seed           # users ronin/alice/bob (password bord-dev-password), claude's agent key (.dev-agent-key), API + WEB issues
 pnpm dev               # api :4000 + web :3000
 
-curl -H 'x-bord-user: ronin' localhost:4000/api/v1/issues
+# web: http://localhost:3000/login as ronin / bord-dev-password
 curl -H "Authorization: Bearer $(cat .dev-agent-key)" localhost:4000/api/v1/me
 pnpm typecheck && pnpm lint && pnpm test   # api tests need docker compose (bord_test database)
 ```
@@ -73,29 +73,73 @@ handler. Additive changes only once other workstreams depend on a shape.
 
 ## Identity and auth
 
-Auth is **mock** for the MVP, behind a small interface so Dex/OIDC can replace it:
+`apps/api/src/auth/` resolves every request to an `Actor` behind one interface:
 
 ```ts
 // apps/api/src/auth/types.ts
 type Actor =
   | { kind: "user"; user: UserRow }
   | { kind: "agent"; agentKeyId; agentName; owner: UserRow; projectScope: string | null }
-interface AuthProvider { name; authenticate(request: Request): Promise<Actor | null> }
+interface AuthProvider {
+  name: "better-auth" | "mock"; signUp: boolean
+  authenticate(request: Request): Promise<Actor | null>
+  handler?(request: Request): Promise<Response>   // serves /api/auth/*
+}
 ```
 
-`MockAuthProvider` (`auth/mock.ts`), in precedence order:
+`BORD_AUTH` picks the provider. Both resolve agents the same way first
+(`auth/agent-keys.ts#authenticateAgentKey`): `Authorization: Bearer bord_ak_…` → an agent key row
+(SHA-256 hashed, not revoked) → `{ kind: "agent", agentName, owner }`, shown as **claude via ronin**.
 
-1. `Authorization: Bearer bord_ak_…` → an agent key row (SHA-256 hashed, not revoked) →
-   `{ kind: "agent", agentName, owner }`. Shown as **claude via ronin**.
-2. `x-bord-user: <user id or username>` → that person (scripts, curl, tests).
-3. Cookie `bord_dev_user=<user id>` → that person. Set by `POST /api/v1/dev/login {user}`
-   (the web dev login), cleared by `POST /api/v1/dev/logout`.
+**`better-auth` (default)** — `auth/better-auth.ts`. People sign in with **username + password**
+([better-auth](https://better-auth.com) 1.7, username plugin over email-and-password):
+
+- Mounted at **`/api/auth/*`** in `app.ts` (sign-in/up/out, `get-session`, `list-sessions`,
+  `revoke-session`, `change-password`, …). The web reaches it same-origin through the Next
+  rewrite, so cookies are first-party; `BETTER_AUTH_URL` is the **web** origin.
+- Drizzle adapter on our schema: better-auth's `user` **is** `bord.users` (`name` → `display_name`,
+  `image` → `avatar_url`, `username` from the plugin, `role` an additional field with
+  `input: false`), plus `bord.sessions`, `bord.accounts` (`provider_id = 'credential'` holds the
+  scrypt hash) and `bord.verifications`. Ids are UUIDv7 like everything else.
+- `authenticate` reads the `bord.session_token` cookie via `auth.api.getSession`
+  (`disableRefresh`: read-only); the web's `authClient.useSession()` in the app shell hits
+  `get-session`, which slides the 30-day expiry and refreshes the cookie.
+- `x-bord-user` is rejected (401) so a dev habit can't fail open.
+- The first person to sign up on an empty install becomes `admin`; later ones are `member`.
+  Sign-up is open in dev and closed in production unless `BORD_AUTH_ALLOW_SIGNUP=true`.
+  **`pnpm user <username> [--name … --email … --role admin]`** creates a person or resets a
+  password (random, printed once, or `--password-stdin`) and signs them out everywhere; it's how
+  the first admin gets in on a closed install.
+- Usernames follow the contract's `Username` (`^[a-z][a-z0-9_-]{0,31}$`, lowercased first) and
+  are immutable; better-auth's `/update-user` is disabled (profile edits will be our own route).
+- Hardening: better-auth's origin check on cookie requests to `/api/auth/*`; our
+  `hooks.before` refusing cross-site `/sign-in/*` and `/sign-up/*` (login CSRF; the username
+  endpoint isn't covered by better-auth's own Fetch-Metadata check); and in `app.ts` a CSRF guard
+  for **every cookie-authenticated write** under `/api/` (`Sec-Fetch-Site` must be same-origin,
+  `Origin` must be the app's: `BETTER_AUTH_URL` + `BETTER_AUTH_TRUSTED_ORIGINS`).
+  `BETTER_AUTH_SECRET` and `BETTER_AUTH_URL` are required in production.
+- **Rate limits** (production: 3 sign-in attempts / 10 s per client IP) key off
+  `BORD_CLIENT_IP_HEADER` (default `x-real-ip`). Next's rewrite forwards no client IP, so the
+  reverse proxy in front of the web must set that header, overwriting any client value. Without
+  one, every client shares one bucket; with a header clients can set, limits are bypassable.
+- `pnpm db:seed` (dev only; refused in production) gives ronin/alice/bob the password
+  `bord-dev-password` (`BORD_SEED_PASSWORD`).
+- `GET /api/v1/auth/config` (public) tells the web which login page to render.
+
+**`mock`** — `auth/mock.ts`, for tests and quick scripts; refused when `NODE_ENV=production`:
+`x-bord-user: <user id or username>` → that person; cookie `bord_dev_user` set by
+`POST /api/v1/dev/login` (the web shows the seeded-user picker). No passwords. API tests run
+on mock (`startApi()`), except `test/better-auth.test.ts`.
 
 No credentials → `null` → routes that aren't `public` answer 401. Bad credentials → 401.
-A Hono middleware resolves the actor once per request for everything under `/api/`.
+A Hono middleware resolves the actor once per request for everything under `/api/` except
+`/api/auth/*`.
 
-The future real provider: people via Dex (OIDC, LDAP groups → `admin`/`member`), agents by
-exchanging their key for a short-lived JWT the api issues. Only `auth/` changes; `Actor` doesn't.
+**LDAP next.** Add a better-auth plugin in `auth/better-auth.ts` with a `/sign-in/ldap` endpoint
+that binds as the user against the directory, maps groups to `admin`/`member`, upserts the
+`users` row (`external_id` = DN or uid) and an `accounts` row with `provider_id = 'ldap'`, then
+creates the session through `ctx.context.internalAdapter`. Sessions, the web's session handling
+and `Actor` stay as they are; only the login form's submit call changes. Agent keys are untouched.
 
 ## How identity reaches board
 
@@ -174,7 +218,7 @@ Four workstreams run in parallel next. Each owns directories outright; shared fi
 | --- | --- | --- |
 | **1. api: issues & timeline** | `apps/api/src/routes/{issues,relations,comments,timeline,views,events,projects}.ts`, `apps/api/src/services/{issues,relations,comments,timeline,views,events,projects}.ts`, their tests | `updateProject`, `updateIssue`, `archiveIssue`, `deleteIssue`, relations ×3, `listComments`, `createComment`, `getTimeline`, saved views ×5, `events` (SSE from `event_log`) |
 | **2. api: tasks, inbox, keys, webhooks + worker** | `apps/api/src/routes/{tasks,inbox,agent-keys,webhooks}.ts`, matching `services/`, `apps/worker/**` | tasks ×12, `listInbox`, `markInboxRead`, agent keys ×3, webhooks ×5; worker: derived issue state, `needs_input`, inbox items, webhook delivery, timer reconcile |
-| **3. web** | `apps/web/**` | none; consumes `@bord/sdk` (same origin, cookie auth via `dev.login`) |
+| **3. web** | `apps/web/**` | none; consumes `@bord/sdk` (same origin, cookie auth; better-auth's `authClient` for sign-in) |
 | **4. cli + mcp** | `packages/cli/**`, `packages/mcp/**`, `skills/bord/**` | none; consumes `@bord/sdk` with an agent key |
 
 Shared files and their rules:
@@ -231,5 +275,5 @@ Shared files and their rules:
 
 Implemented end to end: `health`, `me`, `devLogin`, `devLogout`, `listUsers`, `getUser`,
 `listProjects`, `createProject`, `getProject`, `listIssues`, `createIssue`, `getIssue`, the board
-mount, the gateway (messages, threads, tasks), mock auth, seed. Every other contract route
+mount, the gateway (messages, threads, tasks), mock auth, seed. (Since then: better-auth.) Every other contract route
 answers 501 `not_implemented` after its access check.

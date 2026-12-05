@@ -1,5 +1,33 @@
 {
   "skills": {
+    "better-auth-best-practices": {
+      "commit": "20c9e88a5c007461a703f1c213572b073196113e",
+      "computedHash": "2773c3687f2cf96d659049ebf2d8c86058a33541b09360712df0dc6b1404c403",
+      "skillPath": "better-auth/best-practices/SKILL.md",
+      "source": "better-auth/skills",
+      "sourceType": "github"
+    },
+    "better-auth-security-best-practices": {
+      "commit": "20c9e88a5c007461a703f1c213572b073196113e",
+      "computedHash": "36e9710eaa13c61c00bec00a4902fdc6ed829e6de13127238ae57494e93c1d9d",
+      "skillPath": "security/SKILL.md",
+      "source": "better-auth/skills",
+      "sourceType": "github"
+    },
+    "create-auth": {
+      "commit": "20c9e88a5c007461a703f1c213572b073196113e",
+      "computedHash": "6f68253a5ab812aa8c9b70c57609aca763093a594e3b07163142e0fa7d64904a",
+      "skillPath": "better-auth/create-auth/SKILL.md",
+      "source": "better-auth/skills",
+      "sourceType": "github"
+    },
+    "email-and-password-best-practices": {
+      "commit": "20c9e88a5c007461a703f1c213572b073196113e",
+      "computedHash": "407c1244202876daa748818ed41dc55afde1b3f7aec48ae3a1f1c8a7ee40465e",
+      "skillPath": "better-auth/emailAndPassword/SKILL.md",
+      "source": "better-auth/skills",
+      "sourceType": "github"
+    },
     "migrate-radix-to-base": {
       "commit": "3326b2ba3e6ba1f6aeaf0406853b9c7931040986",
       "computedHash": "7644de21e9aa533904def58c30f809ae6574c3cabc6396ab8b03dee751e8ffbe",
@@ -7,11 +35,25 @@
       "source": "shadcn/ui",
       "sourceType": "github"
     },
+    "organization-best-practices": {
+      "commit": "20c9e88a5c007461a703f1c213572b073196113e",
+      "computedHash": "e5b1238c3b62c789918fe397ed52787742e50944343de33f459629f29b0fe922",
+      "skillPath": "better-auth/organization/SKILL.md",
+      "source": "better-auth/skills",
+      "sourceType": "github"
+    },
     "shadcn": {
       "commit": "3326b2ba3e6ba1f6aeaf0406853b9c7931040986",
       "computedHash": "4dee4ec2edcaf15a52f1a9288e35695376dfebc601a942277a96fa4eb40f1ef9",
       "skillPath": "skills/shadcn/SKILL.md",
       "source": "shadcn/ui",
+      "sourceType": "github"
+    },
+    "two-factor-authentication-best-practices": {
+      "commit": "20c9e88a5c007461a703f1c213572b073196113e",
+      "computedHash": "89ca7fde92a69aec2cf7407d29058c5428e17d228e2578c79e0129d128524f38",
+      "skillPath": "better-auth/twoFactor/SKILL.md",
+      "source": "better-auth/skills",
       "sourceType": "github"
     },
     "ui-sdk": {

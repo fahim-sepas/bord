@@ -8,6 +8,7 @@ import { actorUser } from "../auth/types.ts"
 import { ApiError, notFound } from "../http/errors.ts"
 import type { Handlers } from "../http/router.ts"
 import { actorRefOf } from "../services/actors.ts"
+import { findUser } from "../services/users.ts"
 
 export function toUser(row: UserRow): User {
   return {
@@ -35,12 +36,17 @@ function mockAuth(auth: unknown): MockAuthProvider {
 }
 
 export const identityHandlers = {
+  async authConfig({ deps }) {
+    return { provider: deps.auth.name, signUp: deps.auth.signUp }
+  },
+
   async me({ actor }) {
     return toMe(actor)
   },
 
   async devLogin({ deps, body, c }) {
-    const user = await mockAuth(deps.auth).findUser(body.user)
+    mockAuth(deps.auth)
+    const user = await findUser(deps.db, body.user)
     if (!user) throw notFound(`user ${body.user}`)
     setCookie(c, DEV_USER_COOKIE, user.id, { path: "/", httpOnly: true, sameSite: "Lax", maxAge: 60 * 60 * 24 * 30 })
     return toMe({ kind: "user", user })
@@ -58,7 +64,7 @@ export const identityHandlers = {
   },
 
   async getUser({ deps, params }) {
-    const user = await mockAuth(deps.auth).findUser(params.user)
+    const user = await findUser(deps.db, params.user)
     if (!user) throw notFound(`user ${params.user}`)
     return toUser(user)
   },

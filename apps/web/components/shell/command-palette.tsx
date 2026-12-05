@@ -11,7 +11,6 @@ import {
   TrayIcon,
   UserCircleIcon,
 } from "@phosphor-icons/react"
-import { useQueryClient } from "@tanstack/react-query"
 import { useRouter } from "next/navigation"
 import { useTheme } from "next-themes"
 import * as React from "react"
@@ -28,7 +27,7 @@ import {
   CommandList,
   CommandShortcut,
 } from "@/components/ui/command"
-import { api } from "@/lib/api"
+import { useSignOut } from "@/lib/auth"
 import { useIssues, useProjects, useSavedViews } from "@/lib/queries"
 
 export function CommandPalette({
@@ -41,7 +40,7 @@ export function CommandPalette({
   onNewIssue: () => void
 }) {
   const router = useRouter()
-  const client = useQueryClient()
+  const signOut = useSignOut()
   const { resolvedTheme, setTheme } = useTheme()
   const { data: projects = [] } = useProjects()
   const { data: views = [] } = useSavedViews()
@@ -56,14 +55,7 @@ export function CommandPalette({
     ["all-issues", go("/")],
     ["settings", go("/settings")],
     ["theme", () => setTheme(resolvedTheme === "dark" ? "light" : "dark")],
-    [
-      "logout",
-      async () => {
-        await api.dev.logout().catch(() => {})
-        client.clear()
-        router.replace("/login")
-      },
-    ],
+    ["logout", () => void signOut()],
     ["search", go(`/?q=${encodeURIComponent(query.trim())}`)],
   ])
 

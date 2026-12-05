@@ -17,19 +17,21 @@ Settled in a design review on 2026-12-05. Anything not listed here is out of MVP
 | `worker` | Board watchers, derived issue state, webhook delivery, GitLab/Mattermost processing, timer reconciliation on startup. |
 | Shared packages | DB schema (Drizzle), typed SDK, CLI, MCP server. |
 | Storage | Postgres (our tables + board's schema). MinIO for attachments via an S3 `BlobStore` we write for board. |
-| Deploy | Docker Compose: Postgres, MinIO, Dex, web, api, worker. Published images; `docker compose up` gives a working stack. |
+| Deploy | Docker Compose: Postgres, MinIO, web, api, worker. Published images; `docker compose up` gives a working stack. |
 | Backups | Documented `pg_dump` + MinIO bucket replication. |
 
 ## Identity and access
 
-- **People** log in with in-house LDAP through **Dex** (LDAP connector, issues OIDC tokens).
-  Passwords never touch our code.
-- **Roles** come from two LDAP groups: **admin** (projects, members, any agent key, webhooks,
-  hard delete) and **member** (everything else). Users in neither group cannot log in.
+- **People** sign in with **better-auth** (username + password, sessions in Postgres) today.
+  In-house **LDAP** comes next as a better-auth plugin (LDAP bind → same `users` row and
+  session), replacing the Dex plan; see docs/architecture.md, "Identity and auth".
+- **Roles**: **admin** (projects, members, any agent key, webhooks, hard delete) and **member**
+  (everything else). Stored on the user today (the first account is admin); once LDAP lands they
+  come from two LDAP groups, and users in neither group cannot log in.
 - **Agents** use **agent keys**: a human creates a named key (e.g. `claude`) in the UI, scoped
   per project, revocable. The `api` acts as an OIDC issuer and exchanges the key for a
   short-lived JWT. The agent appears as **claude via ronin**.
-- Board trusts two issuers: Dex (people) and our `api` (agents). GitLab CI jobs may also post
+- Board trusts only our `api`, which resolves people (sessions) and agents (keys) itself. GitLab CI jobs may also post
   with GitLab's own OIDC tokens.
 - **Agent default permissions:** claim / complete / fail tasks, create tasks, create and comment
   on issues. Agents **cannot** move issues to `done` or `canceled`. Admins can widen or narrow

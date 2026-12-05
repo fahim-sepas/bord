@@ -22,6 +22,13 @@
       "when": 1796471113772,
       "tag": "0002_volatile_karma",
       "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "7",
+      "when": 1796474776105,
+      "tag": "0003_better_auth",
+      "breakpoints": true
     }
   ]
 }

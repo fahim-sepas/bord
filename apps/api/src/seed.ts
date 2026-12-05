@@ -1,6 +1,8 @@
 /**
  * Dev seed: people, an agent key, two projects and some issues. Idempotent:
  * users are upserted, projects and issues are only created when missing.
+ * Every seeded person can sign in with the password in BORD_SEED_PASSWORD
+ * (default `bord-dev-password`); it is (re)set on each run.
  * Each run issues a fresh `claude` agent key for ronin (the plaintext can't be
  * recovered), prints it, and writes it to `.dev-agent-key` at the repo root.
  *
@@ -10,7 +12,8 @@ import { writeFileSync } from "node:fs"
 import { fileURLToPath } from "node:url"
 import type { CreateIssue } from "@bord/contracts"
 import { CreateIssue as CreateIssueSchema } from "@bord/contracts"
-import { agentKeys, createDb, issues, type Db, projects, users, type UserRow } from "@bord/db"
+import { accounts, agentKeys, createDb, issues, type Db, projects, users, type UserRow } from "@bord/db"
+import { hashPassword } from "better-auth/crypto"
 import { and, count, eq, isNull } from "drizzle-orm"
 import { generateAgentKey } from "./auth/agent-keys.ts"
 import type { Actor } from "./auth/types.ts"
@@ -94,6 +97,15 @@ async function upsertUsers(db: Db): Promise<Map<string, UserRow>> {
   return new Map(rows.map((u) => [u.username, u]))
 }
 
+/** better-auth's email-and-password account: provider `credential`, account id = user id. */
+async function setPassword(db: Db, user: UserRow, password: string) {
+  const hash = await hashPassword(password)
+  await db
+    .insert(accounts)
+    .values({ userId: user.id, accountId: user.id, providerId: "credential", password: hash })
+    .onConflictDoUpdate({ target: [accounts.providerId, accounts.accountId], set: { password: hash } })
+}
+
 async function freshAgentKey(db: Db, owner: UserRow, name: string) {
   await db
     .update(agentKeys)
@@ -105,12 +117,18 @@ async function freshAgentKey(db: Db, owner: UserRow, name: string) {
 }
 
 async function main() {
+  if (process.env.NODE_ENV === "production") {
+    throw new Error("db:seed is for development: it sets well-known passwords. Use `pnpm user` to create accounts.")
+  }
   const config = loadConfig()
   const { db, close } = createDb(config.databaseUrl)
   const board = createBoardService(config, db)
   try {
     await board.backend.migrate()
     const people = await upsertUsers(db)
+    const password = process.env.BORD_SEED_PASSWORD || "bord-dev-password"
+    // Only the seeded people: never reset an account someone created.
+    for (const { username } of PEOPLE) await setPassword(db, people.get(username)!, password)
     const ronin = people.get("ronin")!
     const { key, row: claudeKey } = await freshAgentKey(db, ronin, "claude")
     const claude: Actor = { kind: "agent", agentKeyId: claudeKey.id, agentName: "claude", owner: ronin, projectScope: null }
@@ -140,10 +158,10 @@ async function main() {
 
     const keyFile = fileURLToPath(new URL("../../../.dev-agent-key", import.meta.url))
     writeFileSync(keyFile, `${key}\n`, { mode: 0o600 })
-    console.log("\nusers:")
+    console.log(`\nusers (password: ${password}):`)
     for (const u of people.values()) console.log(`  ${u.username.padEnd(6)} ${u.role.padEnd(6)} ${u.id}`)
     console.log(`\nagent key for "claude" (via ronin), shown once, also written to .dev-agent-key:\n  ${key}`)
-    console.log(`\ntry:\n  curl -H 'x-bord-user: ronin' localhost:${config.port}/api/v1/issues`)
+    console.log(`\nsign in at http://localhost:3000/login as ronin / ${password}, or:`)
     console.log(`  curl -H "Authorization: Bearer $(cat .dev-agent-key)" localhost:${config.port}/api/v1/me`)
   } finally {
     await board.close()

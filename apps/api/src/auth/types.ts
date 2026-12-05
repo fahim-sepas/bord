@@ -27,14 +27,17 @@ export function isAdmin(actor: Actor): boolean {
 }
 
 /**
- * Resolves a request to an Actor. The MVP has only the mock provider; the
- * Dex/OIDC one (people) and the api-issued agent JWT (agents) will implement
- * this same interface.
+ * Resolves a request to an Actor. Two implementations: `BetterAuthProvider`
+ * (passwords and sessions; agent keys) and `MockAuthProvider` (dev/test).
  *
  * - Return null when the request carries no credentials at all.
  * - Throw ApiError("unauthorized") when it carries credentials that fail.
  */
 export interface AuthProvider {
-  readonly name: string
+  readonly name: "better-auth" | "mock"
+  /** Whether people can create their own account. */
+  readonly signUp: boolean
   authenticate(request: Request): Promise<Actor | null>
+  /** Serves the provider's own endpoints under /api/auth/* (sign-in, sign-out, …), if it has any. */
+  handler?(request: Request): Promise<Response>
 }

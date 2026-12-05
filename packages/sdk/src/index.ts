@@ -20,6 +20,9 @@ export function createBordClient(options: BordClientOptions = {}) {
     // ── meta ────────────────────────────────────────────────────────────────
     health: (init?: BordRequestInit) => request("health", {}, init),
     me: (init?: BordRequestInit) => request("me", {}, init),
+    auth: {
+      config: (init?: BordRequestInit) => request("authConfig", {}, init),
+    },
     dev: {
       login: (body: RouteBody<"devLogin">, init?: BordRequestInit) =>
         request("devLogin", { body }, init),
@@ -228,6 +231,7 @@ export type BordClient = ReturnType<typeof createBordClient>
  */
 const covered = {
   health: true,
+  authConfig: true,
   me: true,
   devLogin: true,
   devLogout: true,

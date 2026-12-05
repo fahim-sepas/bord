@@ -111,6 +111,15 @@ export const DevLogin = z.object({
 })
 export type DevLogin = z.infer<typeof DevLogin>
 
+/** How people sign in on this server; the web picks its login page from it. */
+export const AuthConfig = z.object({
+  /** `better-auth`: username + password sessions. `mock`: dev login, no passwords. */
+  provider: z.enum(["better-auth", "mock"]),
+  /** Whether `POST /api/auth/sign-up/email` accepts new people. */
+  signUp: z.boolean(),
+})
+export type AuthConfig = z.infer<typeof AuthConfig>
+
 /**
  * Every route of the MVP API. The api implements these, the SDK calls them,
  * and nothing else defines an API shape. Names are stable: SDK methods,
@@ -126,7 +135,16 @@ export const routes = {
     response: Health,
   }),
 
-  // ── identity (mock auth for the MVP) ────────────────────────────────────
+  // ── identity ────────────────────────────────────────────────────────────
+  // People sign in through better-auth at /api/auth/* (outside this table);
+  // these are our own identity routes.
+  authConfig: route({
+    method: "GET",
+    path: "/api/v1/auth/config",
+    access: "public",
+    summary: "Which sign-in this server uses (better-auth or mock) and whether sign-up is open",
+    response: AuthConfig,
+  }),
   me: route({
     method: "GET",
     path: "/api/v1/me",

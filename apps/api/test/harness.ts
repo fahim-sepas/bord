@@ -7,15 +7,20 @@ import { createBoardService } from "../src/board/index.ts"
 import { loadConfig } from "../src/config.ts"
 
 /**
- * The real api (Hono app, mock auth, board on Postgres) against the test
- * database, driven in-process through the SDK: no port, no network.
+ * The real api (Hono app, board on Postgres) against the test database,
+ * driven in-process through the SDK: no port, no network. Mock auth by
+ * default (`as(user)` sends x-bord-user); pass `auth: "better-auth"` to test
+ * real sign-in.
  */
-export async function startApi() {
+export async function startApi(options: { auth?: "mock" | "better-auth"; env?: Record<string, string> } = {}) {
   const config = loadConfig({
     ...process.env,
     DATABASE_URL: process.env.TEST_DATABASE_URL,
     BORD_BOARD_URL: "http://bord.test/api/board",
     BOARD_AUTO_MIGRATE: "false",
+    BORD_AUTH: options.auth ?? "mock",
+    BETTER_AUTH_URL: "http://bord.test",
+    ...options.env,
   })
   const { db, close: closeDb } = createDb(config.databaseUrl, { max: 5 })
   const board = createBoardService(config, db)
@@ -39,7 +44,7 @@ export async function startApi() {
     async user(username: string, role: "admin" | "member" = "member") {
       const [row] = await db
         .insert(users)
-        .values({ username, displayName: username, role })
+        .values({ username, displayName: username, email: `${username}@bord.test`, role })
         .onConflictDoUpdate({ target: users.username, set: { role } })
         .returning()
       return row!
