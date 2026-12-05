@@ -10,6 +10,7 @@ import type {
 import type { Actor } from "../auth/types.ts"
 import { ApiError } from "../http/errors.ts"
 import type { BoardIdentity } from "./identity.ts"
+import { asBord } from "./label-guard.ts"
 
 export type Labels = Record<string, string>
 
@@ -54,12 +55,15 @@ export class BoardGateway {
       }
       const headers = this.#identity.headersFor(actor, await this.#scopeOf(actor))
       if (init.body !== undefined) headers.set("content-type", "application/json")
-      const response = await this.#team.fetch(
-        new Request(url, {
-          method,
-          headers,
-          ...(init.body !== undefined ? { body: JSON.stringify(init.body) } : {}),
-        })
+      // bord's own write: its `bord.*` labels pass the label guard.
+      const response = await asBord(() =>
+        this.#team.fetch(
+          new Request(url, {
+            method,
+            headers,
+            ...(init.body !== undefined ? { body: JSON.stringify(init.body) } : {}),
+          })
+        )
       )
       const text = await response.text()
       const json = text ? (JSON.parse(text) as unknown) : null
@@ -119,9 +123,17 @@ export class BoardActorClient {
    * after `after`, and the cursor it examined up to. Board scans a bounded
    * number of events per call, so read again from `cursor` until it stops moving.
    * `last` (1–100, without `after`) answers the newest matching events instead,
-   * with the feed's end as `cursor`.
+   * with the feed's end as `cursor`. `wait` holds until a match arrives.
    */
-  async events(query: { after?: string; last?: number; channel?: string; re?: string; label?: string[] }) {
+  async events(query: {
+    after?: string
+    last?: number
+    /** Long-poll: seconds to hold for the first match (board allows up to 300). */
+    wait?: number
+    channel?: string
+    re?: string
+    label?: string[]
+  }) {
     return (await this.#call("GET", "/events", { query })) as { events: BoardEventView[]; cursor: string }
   }
 

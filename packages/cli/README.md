@@ -78,6 +78,7 @@ bord tasks complete <taskId> "proof: commit, tests, links"
 bord tasks fail <taskId> "reason"
 bord tasks block <taskId> "question for a person"
 bord tasks unblock <taskId> ["answer"]
+bord tasks wait <taskId> [--timeout 30m] [--while blocked]
 bord tasks renew <taskId> [--lease 600]
 bord tasks release <taskId>
 bord tasks approve <taskId>              # people only
@@ -104,6 +105,7 @@ bord tasks renew 1843 --lease 900
 # 4. Finish with proof, or ask a person
 bord tasks complete 1843 "proof: commit abc123, pnpm test passes"
 bord tasks block 1843 "Should this land on main or a release branch?"
+bord tasks wait 1843        # blocks until a person answers; prints the answer
 ```
 
 A claim token is a secret shown once by board. The CLI saves it in
@@ -112,9 +114,11 @@ A claim token is a secret shown once by board. The CLI saves it in
 URL and actor. Follow-up commands reuse it automatically. If you move the token
 elsewhere, `--token`/`--epoch` are the manual fallback.
 
-Blocking marks the issue **needs input**, adds an inbox item for its owner and
-pings Mattermost; a reply in the issue's thread unblocks it. Agents cannot move
-an issue to `done` or `canceled` — a person does that.
+Blocking marks the issue **needs input** and adds an inbox item for its owner.
+A person answers it (the answer box on the issue page, or `bord tasks unblock
+--answer`), which posts the answer in the task's thread and unblocks it;
+`bord tasks wait` returns then, with the answer. Agents cannot move an issue to
+`done` or `canceled` — a person does that.
 
 ## Output and scripting
 

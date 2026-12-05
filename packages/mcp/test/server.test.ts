@@ -145,6 +145,7 @@ const TOOL_NAMES = [
   "renew_task",
   "unblock_task",
   "update_issue",
+  "wait_for_task",
   "whoami",
 ]
 
@@ -313,6 +314,41 @@ describe("bord MCP server", () => {
       answer: "eu-west-1 is fine.",
     })
     expect(textOf(result)).toContain("Unblocked task 202 [ready]")
+  })
+
+  it("waits for a task across calls until a person answers", async () => {
+    const blocked = task({ state: "blocked", blocked: { kind: "question", reason: "which region?" } })
+    let n = 0
+    const { fetch, calls } = router({
+      "/api/v1/tasks/202/wait": () =>
+        ++n === 1
+          ? json({ task: blocked, changed: false, replies: [] })
+          : json({
+              task: task({ state: "claimed" }),
+              changed: true,
+              replies: [
+                {
+                  id: "301",
+                  body: "eu-west-1 is fine.",
+                  author: { kind: "user", userId: USER.id, username: "ronin", displayName: "Ronin", boardActorId: `bord:user:${USER.id}` },
+                  authorDisplay: "Ronin",
+                  createdAt: NOW,
+                  editedAt: null,
+                },
+              ],
+            }),
+    })
+    const { mcp } = await connect(fetch)
+
+    const result = await mcp.callTool({ name: "wait_for_task", arguments: { task: "202", timeout_seconds: 600 } })
+
+    expect(calls).toHaveLength(2)
+    expect(calls[0]!.url.searchParams.get("while")).toBeNull()
+    expect(calls[0]!.url.searchParams.get("timeout")).toBe("120")
+    expect(calls[1]!.url.searchParams.get("while")).toBe("blocked")
+    expect(textOf(result)).toContain("Task 202 is now claimed (was blocked).")
+    expect(textOf(result)).toContain("Ronin")
+    expect(textOf(result)).toContain("eu-west-1 is fine.")
   })
 
   it("renders timeline user ids as usernames and system writes as bord", async () => {

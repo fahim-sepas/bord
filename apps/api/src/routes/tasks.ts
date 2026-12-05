@@ -1,4 +1,5 @@
 import type { Handlers } from "../http/router.ts"
+import { waitTask } from "../services/task-wait.ts"
 import {
   approveTask,
   blockTask,
@@ -23,6 +24,9 @@ export const taskHandlers = {
   },
   async getTask({ deps, actor, params }) {
     return getTask(deps, actor, params.task)
+  },
+  async waitTask({ deps, actor, params, query, c }) {
+    return waitTask(deps, actor, params.task, query, c.req.raw.signal)
   },
   async claimTask({ deps, actor, params, body }) {
     return claimTask(deps, actor, params.task, body)

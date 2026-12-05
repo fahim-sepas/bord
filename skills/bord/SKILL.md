@@ -64,10 +64,13 @@ If requirements are ambiguous, risky, or contradict the code, do not guess:
 1. `block_task_with_question` / `bord tasks block <task-id> "<question>"` with one clear
    question and the options you see. This marks the issue **needs input** and notifies its
    owner.
-2. Wait for the answer in the issue timeline. Do not spin, re-ask, or start the work on an
+2. Wait for the answer: `wait_for_task` / `bord tasks wait <task-id>`. It blocks until a
+   person answers and unblocks the task, then returns the task with the latest replies in its
+   thread; the answer is the newest person's reply there. If it comes back with nothing
+   changed, call it again. Do not poll in a loop of your own, re-ask, or start the work on an
    assumption.
-3. When the answer arrives, continue. If your lease expired while waiting, claim the task
-   again before working.
+3. When the answer arrives, claim the task again if it isn't yours any more (an answered task
+   is usually `ready`), then continue.
 
 ## What agents may and may not do
 
@@ -119,6 +122,7 @@ approve. Check the project's setting with `list_projects`.
 | Complete | `complete_task` | `bord tasks complete <task-id> "..."` |
 | Fail | `fail_task` | `bord tasks fail <task-id> "..."` |
 | Ask a human | `block_task_with_question` | `bord tasks block <task-id> "..."` |
+| Wait for an answer | `wait_for_task` | `bord tasks wait <task-id> [--timeout 30m]` |
 | Answer and unblock | `unblock_task` | `bord tasks unblock <task-id> --answer "..."` |
 | Inbox | `list_inbox` | `bord inbox` |
 

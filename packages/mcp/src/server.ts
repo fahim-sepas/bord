@@ -26,6 +26,7 @@ import {
   renderProjects,
   renderRenewedTask,
   renderTask,
+  renderTaskWait,
   renderTasks,
   renderTimeline,
 } from "./format.ts"
@@ -36,7 +37,8 @@ const INSTRUCTIONS = `bord is a self-hosted issue and task tracker for people an
 Humans own issues; agents do tasks. Before acting on an issue, read it and its timeline.
 Claim a task before working on it, renew its lease while you work, and complete it with a
 result note that contains proof (commit sha, test output, links). If requirements are
-ambiguous, block the task with a question for a human instead of guessing.
+ambiguous, block the task with a question for a human instead of guessing, then wait for the
+answer with wait_for_task.
 Agents cannot move an issue to done or canceled; task progress and merged merge requests do that.`
 
 const ISSUE_STATES = [
@@ -626,7 +628,7 @@ export function createBordMcpServer(options: BordMcpServerOptions): McpServer {
     {
       title: "Block a task with a question for a human",
       description:
-        "Ask the issue owner a specific blocking question: the issue shows 'needs input' and the owner is notified. Then wait — do not guess on ambiguous requirements. When the human replies in the thread, continue the task (renewing its lease if needed). Include the claim epoch and token when you have claimed the task.",
+        "Ask the issue owner a specific blocking question: the issue shows 'needs input' and the owner is notified. Then call wait_for_task — do not guess on ambiguous requirements. When a person answers (the answer is posted in the task's thread and unblocks it), claim the task again (it's usually ready, not yours, after the answer) and continue. Include the claim epoch and token when you have claimed the task.",
       inputSchema: {
         task: z.string().min(1).describe("Task id."),
         question: z
@@ -675,6 +677,48 @@ export function createBordMcpServer(options: BordMcpServerOptions): McpServer {
         (unblocked) =>
           `Unblocked task ${unblocked.id} [${unblocked.state}].\n${renderTask(unblocked)}`
       )
+  )
+
+  server.registerTool(
+    "wait_for_task",
+    {
+      title: "Wait for a task to change (a human's answer)",
+      description:
+        "Block until a task's state changes, instead of polling. Use it right after block_task_with_question: it returns when a person answers and unblocks the task, with the latest replies in the task's thread, where the answer is. Waits up to timeout_seconds (default 300). If it returns with nothing changed, call it again; don't start the work on a guess. An answered task is usually ready again rather than still yours: claim_task it before you go on.",
+      inputSchema: {
+        task: z.string().min(1).describe("Task id."),
+        timeout_seconds: z
+          .number()
+          .int()
+          .min(1)
+          .max(1800)
+          .optional()
+          .describe("How long to wait, in seconds. Default 300, at most 1800."),
+        while: z
+          .enum(TASK_STATES)
+          .optional()
+          .describe("The state to wait out. Default: the task's state now (e.g. blocked)."),
+      },
+    },
+    async ({ task, timeout_seconds, while: waitWhile }) => {
+      const deadline = Date.now() + (timeout_seconds ?? 300) * 1000
+      let from = waitWhile
+      return run(
+        async () => {
+          // The api holds each call up to 120s; keep calling until the deadline.
+          for (;;) {
+            const left = Math.ceil((deadline - Date.now()) / 1000)
+            const result = await client.tasks.wait(task, {
+              ...(from ? { while: from } : {}),
+              timeout: Math.max(1, Math.min(120, left)),
+            })
+            if (result.changed || Date.now() >= deadline - 500) return result
+            from = result.task.state
+          }
+        },
+        (result) => renderTaskWait(result, from)
+      )
+    }
   )
 
   // ── inbox ────────────────────────────────────────────────────────────────
