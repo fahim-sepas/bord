@@ -106,6 +106,10 @@ export function createBordClient(options: BordClientOptions = {}) {
         init?: BordRequestInit
       ) => request("getTimeline", { params: { issue }, query }, init),
     },
+    activity: {
+      list: (query?: RouteQuery<"listActivity">, init?: BordRequestInit) =>
+        request("listActivity", { query }, init),
+    },
 
     // ── tasks ───────────────────────────────────────────────────────────────
     tasks: {
@@ -253,6 +257,7 @@ const covered = {
   listComments: true,
   createComment: true,
   getTimeline: true,
+  listActivity: true,
   listTasks: true,
   createTask: true,
   getTask: true,

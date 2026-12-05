@@ -6,6 +6,7 @@ import {
   KanbanIcon,
   MoonIcon,
   PlusIcon,
+  PulseIcon,
   SignOutIcon,
   SquaresFourIcon,
   TrayIcon,
@@ -53,6 +54,7 @@ export function CommandPalette({
     ["inbox", go("/inbox")],
     ["my-issues", go("/my-issues")],
     ["all-issues", go("/")],
+    ["activity", go("/activity")],
     ["settings", go("/settings")],
     ["theme", () => setTheme(resolvedTheme === "dark" ? "light" : "dark")],
     ["logout", () => void signOut()],
@@ -150,6 +152,11 @@ export function CommandPalette({
               <SquaresFourIcon />
               All issues
               <CommandShortcut>G A</CommandShortcut>
+            </CommandItem>
+            <CommandItem value="activity" label="Activity" keywords={["agents", "feed", "live"]}>
+              <PulseIcon />
+              Activity
+              <CommandShortcut>G T</CommandShortcut>
             </CommandItem>
             <CommandItem value="settings" label="Settings" keywords={["agent keys", "webhooks"]}>
               <GearIcon />

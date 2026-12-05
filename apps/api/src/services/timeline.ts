@@ -19,7 +19,7 @@ import { actorIdsOf, isComment, threadReplies, toComment } from "./comments.ts"
 import { EVENT_LABEL, findIssue } from "./issues.ts"
 
 /** Task events worth a timeline line, with the state each leaves the task in when the event doesn't say. */
-const TASK_EVENTS: Record<string, { verb: string; state?: TaskState }> = {
+export const TASK_EVENTS: Record<string, { verb: string; state?: TaskState }> = {
   "task.created": { verb: "created task" },
   "task.assigned": { verb: "assigned task" },
   "task.needs_changed": { verb: "changed what task waits for" },
@@ -145,7 +145,7 @@ async function issueTaskEvents(gateway: BoardActorClient, issueId: string, root:
   return out
 }
 
-function eventActor(event: BoardEventView): string | null {
+export function eventActor(event: BoardEventView): string | null {
   const by = (event.payload as { by?: { actor?: string } }).by
   return by?.actor ?? (event as { actor?: { id?: string } }).actor?.id ?? null
 }
@@ -157,17 +157,17 @@ function taskText(event: BoardEventView, verb: string): string {
   return `${verb}${title ? ` "${title}"` : ""}${detail ? `: ${detail}` : ""}`
 }
 
-function firstLine(text: string) {
+export function firstLine(text: string) {
   const line = text.split("\n", 1)[0]!.trim()
   return line.length > 120 ? `${line.slice(0, 119)}…` : line
 }
 
-function toFieldChanges(data: unknown): FieldChange[] {
+export function toFieldChanges(data: unknown): FieldChange[] {
   const changes = (data as { changes?: Record<string, { from: unknown; to: unknown }> } | null)?.changes ?? {}
   return Object.entries(changes).map(([field, { from, to }]) => ({ field, from, to }))
 }
 
-function toNote(data: unknown): string | null {
+export function toNote(data: unknown): string | null {
   const note = (data as { note?: unknown } | null)?.note
   return typeof note === "string" && note.trim() !== "" ? note : null
 }

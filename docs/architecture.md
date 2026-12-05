@@ -183,6 +183,7 @@ board's own code (`board:client`), not as the user. They're fine for system writ
 | Issue timeline + comments | board: the issue's thread in `projects/<key>` | root id in `issues.board_thread_id` |
 | Tasks | board tasks, **not** our tables | see below |
 | Events outbox | `bord.event_log` (bigserial cursor) | appended in the same tx as the change; SSE + webhooks read it |
+| Activity feed (`/activity`, `GET /api/v1/activity`) | board's event feed over `projects/`, read as the caller | not `event_log`: it also sees writes made on board directly and task-thread replies. Newest 100 (board's `last`), then `?after=<cursor>`; the web wakes on board's SSE (`/api/board/events`). It can't page back |
 | Board's own data | board's tables (`a2_*`, `board_*`) in schema `public` | migrated by `pnpm db:migrate` / `autoMigrate` |
 | Attachments | MinIO bucket `bord-board` via our S3 `BlobStore` | `board/blob-s3.ts` |
 
