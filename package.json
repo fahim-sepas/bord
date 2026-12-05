@@ -11,7 +11,7 @@
     "dev": "pnpm --filter @bord/api --filter @bord/web --parallel dev",
     "build": "pnpm -r build",
     "db:generate": "pnpm --filter @bord/db generate",
-    "db:migrate": "pnpm --filter @bord/db migrate",
+    "db:migrate": "pnpm --filter @bord/db migrate && pnpm --filter @bord/api board:migrate",
     "db:seed": "pnpm --filter @bord/api seed",
     "typecheck": "pnpm -r typecheck",
     "lint": "pnpm -r lint",
