@@ -127,6 +127,20 @@ describe("inbox fan-out", () => {
     await worker.processEvents()
     expect((await inbox(bob.id, issue.id)).map((i) => i.kind)).toEqual(["state_changed", "needs_input", "task_failed"])
   })
+
+  it("answering the question marks its needs_input item read", async () => {
+    const issue = await api.as(bob).issues.create({ project: "WRK", title: "Question answered" })
+    const { task, claim } = await agent().tasks.create(issue.id, { text: "q", claim: true })
+    await agent().tasks.block(task.id, { question: "Which one?", epoch: claim!.epoch, token: claim!.token })
+    await worker.processEvents()
+    const unread = async () =>
+      (await api.db.select().from(inboxItems).where(and(eq(inboxItems.issueId, issue.id), eq(inboxItems.kind, "needs_input"))))
+        .filter((r) => r.readAt === null)
+    expect(await unread()).toHaveLength(1)
+    await api.as(bob).tasks.unblock(task.id, { answer: "The first one" })
+    await worker.processEvents()
+    expect(await unread()).toHaveLength(0)
+  })
 })
 
 type Received = { headers: IncomingMessage["headers"]; body: string }

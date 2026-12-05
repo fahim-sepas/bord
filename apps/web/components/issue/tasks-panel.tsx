@@ -146,7 +146,8 @@ function byRank(a: Task, b: Task) {
 
 function TasksPanel({ issue }: { issue: Issue }) {
   const tasksQuery = useTasks(issue.key)
-  const myActorId = useMe().data?.actor.boardActorId ?? null
+  const meActor = useMe().data?.actor
+  const myActorId = meActor && meActor.kind !== "system" ? meActor.boardActorId : null
   const runner = useTaskRunner(issue.key)
   const now = useNow()
   const [creating, setCreating] = React.useState(false)

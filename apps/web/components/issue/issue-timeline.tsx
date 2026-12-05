@@ -90,6 +90,14 @@ function describeChange(change: FieldChange, users: Map<string, User>): React.Re
       return to ? `set the due date to ${shortDate(String(to))}` : "removed the due date"
     case "estimate":
       return to ? `estimated ${String(to)} points` : "removed the estimate"
+    case "needsInput":
+      return to ? (
+        <strong className="font-medium text-amber-600 dark:text-amber-400">flagged needs input</strong>
+      ) : (
+        "cleared needs input"
+      )
+    case "archivedAt":
+      return to ? "archived the issue" : "restored the issue"
     default:
       return `changed ${field}`
   }
@@ -189,12 +197,17 @@ export function IssueTimeline({ entries, users }: { entries: TimelineEntry[]; us
           ) : (
             <PencilSimpleIcon className="size-3.5 text-muted-foreground" />
           )
-          text = entry.changes.map((change, i) => (
-            <span key={change.field}>
-              {i > 0 ? ", " : null}
-              {describeChange(change, users)}
-            </span>
-          ))
+          text = (
+            <>
+              {entry.changes.map((change, i) => (
+                <span key={change.field}>
+                  {i > 0 ? ", " : null}
+                  {describeChange(change, users)}
+                </span>
+              ))}
+              {entry.note ? <span className="text-muted-foreground"> · {entry.note}</span> : null}
+            </>
+          )
         } else {
           const Icon = TASK_ICON[entry.state]
           icon = <Icon weight="fill" className={cn("size-3.5", TASK_TONE[entry.state])} />

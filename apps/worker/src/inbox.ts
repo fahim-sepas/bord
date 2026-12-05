@@ -4,7 +4,8 @@
  * - `issue.created` with an assignee, `issue.updated` changing `assigneeUserId`
  *   → `assigned` to the new assignee.
  * - `issue.updated` changing `state` → `state_changed` to the assignee and the creator.
- * - `issue.updated` setting `needsInput` → `needs_input` to the assignee, or the creator.
+ * - `issue.updated` setting `needsInput` → `needs_input` to the assignee, or the creator;
+ *   clearing it marks that issue's open `needs_input` items read (the question was answered).
  * - `comment.created` → `mentioned` to each mentioned user, `commented` to the
  *   assignee and creator (unless mentioned).
  * - `task.changed` to completed/failed → `task_completed`/`task_failed` to
@@ -15,7 +16,7 @@
  */
 import type { BordEventData, InboxKind } from "@bord/contracts"
 import { type EventLogRow, inboxItems, issues, type Tx, users } from "@bord/db"
-import { eq, inArray } from "drizzle-orm"
+import { and, eq, inArray, isNull } from "drizzle-orm"
 import { recordEvent } from "../../api/src/services/derived-state.ts"
 
 type Item = { userId: string; kind: InboxKind; summary: string }
@@ -48,6 +49,17 @@ export async function fanOut(tx: Tx, event: EventLogRow): Promise<number> {
       }
       if (changes.needsInput?.to === true) {
         items.push({ userId: owner, kind: "needs_input", summary: data.note ?? "A task needs your input" })
+      }
+      if (changes.needsInput?.to === false) {
+        // The question was answered: its open needs_input items are resolved.
+        const resolved = await tx
+          .update(inboxItems)
+          .set({ readAt: new Date() })
+          .where(and(eq(inboxItems.issueId, issue.id), eq(inboxItems.kind, "needs_input"), isNull(inboxItems.readAt)))
+          .returning({ userId: inboxItems.userId })
+        for (const userId of new Set(resolved.map((r) => r.userId))) {
+          await recordEvent(tx, { type: "inbox.changed", actor: null, projectId: issue.projectId, issueId: issue.id, userId })
+        }
       }
       break
     }

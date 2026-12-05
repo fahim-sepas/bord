@@ -1,7 +1,7 @@
 "use client"
 
 import type { ActorRef, User } from "@bord/contracts"
-import { RobotIcon } from "@phosphor-icons/react"
+import { GearSixIcon, RobotIcon } from "@phosphor-icons/react"
 import { cn } from "cn"
 
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar"
@@ -103,6 +103,20 @@ function ActorAvatar({
   if (actor.kind === "agent") {
     return <AgentAvatar ownerName={actor.ownerUsername} size={size} className={className} />
   }
+  if (actor.kind === "system") {
+    return (
+      <span
+        aria-hidden
+        className={cn(
+          "inline-flex shrink-0 items-center justify-center rounded-md bg-muted text-muted-foreground ring-1 ring-border",
+          SIZE[size],
+          className
+        )}
+      >
+        <GearSixIcon weight="duotone" className="size-[70%]" />
+      </span>
+    )
+  }
   return (
     <UserAvatar
       user={{ username: actor.username, displayName: actor.displayName }}
@@ -131,6 +145,9 @@ function ActorName({
         <AgentTag />
       </span>
     )
+  }
+  if (actor.kind === "system") {
+    return <span className={cn("font-medium text-muted-foreground", className)}>{actor.displayName}</span>
   }
   return <span className={cn("font-medium", className)}>{actor.displayName}</span>
 }
