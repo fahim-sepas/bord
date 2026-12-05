@@ -15,6 +15,13 @@
       "when": 1796470354037,
       "tag": "0001_shiny_turbo",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1796471113772,
+      "tag": "0002_volatile_karma",
+      "breakpoints": true
     }
   ]
 }

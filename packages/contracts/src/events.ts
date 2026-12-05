@@ -19,28 +19,42 @@ export const BordEventType = z.enum([
   "task.changed",
   "inbox.changed",
   "project.changed",
+  "agent_key.changed",
+  "webhook.changed",
 ])
 export type BordEventType = z.infer<typeof BordEventType>
 
 /**
- * What an event carries beyond its envelope, for consumers (worker, webhooks,
- * web). Every field is optional; which ones are set depends on the type.
+ * What an event carries beyond its envelope. Every field is optional: each
+ * event type sets the ones that concern it.
  */
 export const BordEventData = z.object({
   /**
-   * `issue.updated` / `issue.archived` / `project.changed`: the diff, keyed by
-   * field name (`state`, `assigneeUserId`, `archivedAt`, ...), values as the
-   * Issue/Project shape has them. `relation.changed`: key `relation`, from
-   * null (added) or to null (removed), the other side a RelationChange.
+   * `issue.updated`: what changed, keyed by Issue field name (`state`,
+   * `assigneeUserId`, `needsInput`, `archivedAt`, …), values as the Issue/Project shape
+   * has them. `relation.changed`: key `relation`, from null (added) or to null
+   * (removed), the other side a RelationChange.
    */
   changes: z.record(z.string(), z.object({ from: z.unknown(), to: z.unknown() })).optional(),
-  /** `comment.created`: user ids parsed from `@username` in the body. */
+  /** `comment.created`: user ids mentioned (`@username`) in the comment. */
   mentions: z.array(Id).optional(),
-  /** Set on system-derived changes (state from tasks, needsInput). */
+  /**
+   * `derived`: a system change bord made itself (issue state from its tasks,
+   * needs-input), not a person's or an agent's edit. `actor` is then null.
+   */
   cause: z.enum(["derived"]).optional(),
-  /** `task.changed`: the task's root id and its state after the change. */
+  /** A sentence saying why, for derived changes: "first task claimed". */
+  note: z.string().optional(),
+  /** `task.changed`: the task (its root message id on board) and its state after the change. */
   taskId: BoardMessageId.optional(),
   taskState: TaskState.optional(),
+  /** `task.changed`: board's own event type for the change (`task.claimed`, `task.expired`, …). */
+  boardEvent: z.string().optional(),
+  /** `task.changed`: the task message's board version after the change. */
+  boardVersion: z.number().int().optional(),
+  /** `agent_key.changed` / `webhook.changed`: which one. */
+  agentKeyId: Id.optional(),
+  webhookId: Id.optional(),
 })
 export type BordEventData = z.infer<typeof BordEventData>
 

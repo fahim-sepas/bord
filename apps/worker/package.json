@@ -10,5 +10,11 @@
   },
   "devDependencies": {
     "tsx": "^4.23.15"
+  },
+  "dependencies": {
+    "@bord/contracts": "workspace:*",
+    "@bord/db": "workspace:*",
+    "@vercel/board": "0.64.0",
+    "drizzle-orm": "^0.45.4"
   }
 }

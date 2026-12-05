@@ -2,12 +2,16 @@ import type { Handlers } from "../http/router.ts"
 import { commentHandlers } from "./comments.ts"
 import { eventHandlers } from "./events.ts"
 import { identityHandlers } from "./identity.ts"
+import { agentKeyHandlers } from "./agent-keys.ts"
+import { inboxHandlers } from "./inbox.ts"
 import { issueHandlers } from "./issues.ts"
 import { metaHandlers } from "./meta.ts"
 import { projectHandlers } from "./projects.ts"
 import { relationHandlers } from "./relations.ts"
 import { timelineHandlers } from "./timeline.ts"
 import { viewHandlers } from "./views.ts"
+import { taskHandlers } from "./tasks.ts"
+import { webhookHandlers } from "./webhooks.ts"
 
 /**
  * Every implemented route. Anything in the contract that isn't here answers
@@ -25,4 +29,8 @@ export const handlers: Handlers = {
   ...timelineHandlers,
   ...viewHandlers,
   ...eventHandlers,
+  ...taskHandlers,
+  ...inboxHandlers,
+  ...agentKeyHandlers,
+  ...webhookHandlers,
 }

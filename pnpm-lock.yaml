@@ -126,6 +126,19 @@ importers:
         version: 5.9.3
 
   apps/worker:
+    dependencies:
+      '@bord/contracts':
+        specifier: workspace:*
+        version: link:../../packages/contracts
+      '@bord/db':
+        specifier: workspace:*
+        version: link:../../packages/db
+      '@vercel/board':
+        specifier: 0.64.0
+        version: 0.64.0(pg@8.23.1)
+      drizzle-orm:
+        specifier: ^0.45.4
+        version: 0.45.4(@types/pg@8.23.1)(pg@8.23.1)(postgres@4.2.0)
     devDependencies:
       tsx:
         specifier: ^4.23.15
