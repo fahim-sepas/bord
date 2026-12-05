@@ -3,13 +3,13 @@ import { archiveIssue, createIssue, deleteIssue, getIssue, listIssues, updateIss
 
 export const issueHandlers = {
   async listIssues({ deps, actor, query }) {
-    return listIssues(deps.db, actor, query)
+    return listIssues(deps, actor, query)
   },
   async createIssue({ deps, actor, body }) {
     return createIssue(deps, actor, body)
   },
   async getIssue({ deps, actor, params }) {
-    return getIssue(deps.db, actor, params.issue)
+    return getIssue(deps, actor, params.issue)
   },
   async updateIssue({ deps, actor, params, body }) {
     return updateIssue(deps, actor, params.issue, body)

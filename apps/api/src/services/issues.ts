@@ -7,6 +7,7 @@ import {
   type ParsedQuery,
   type Priority,
   type Estimate,
+  type TaskCounts,
 } from "@bord/contracts"
 import { type Db, issues, projects, type IssueRow, type Tx, users } from "@bord/db"
 import {
@@ -29,6 +30,7 @@ import { ApiError, badRequest, forbidden, notFound } from "../http/errors.ts"
 import { actorColumns, actorRef } from "./actors.ts"
 import { appendEvent } from "./events.ts"
 import { canSeeProject, findProject } from "./projects.ts"
+import { taskCountsForIssues } from "./tasks.ts"
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 const KEY = /^([A-Z][A-Z0-9]{1,9})-([1-9][0-9]*)$/
@@ -43,10 +45,16 @@ export const ISSUE_THREAD_LABELS = (issue: { id: string; key: string }) => ({
 const columns = {
   issue: issues,
   projectKey: projects.key,
+  projectChannel: projects.boardChannel,
   creator: { id: users.id, username: users.username, displayName: users.displayName },
 }
 
-type IssueSelect = { issue: IssueRow; projectKey: string; creator: { id: string; username: string; displayName: string } }
+type IssueSelect = {
+  issue: IssueRow
+  projectKey: string
+  projectChannel: string
+  creator: { id: string; username: string; displayName: string }
+}
 
 function select(db: Db) {
   return db
@@ -56,7 +64,10 @@ function select(db: Db) {
     .innerJoin(users, eq(issues.createdByUserId, users.id))
 }
 
-export function toIssue({ issue, projectKey, creator }: IssueSelect): Issue {
+export function toIssue(
+  { issue, projectKey, creator }: IssueSelect,
+  taskCounts: TaskCounts | null = null
+): Issue {
   return {
     id: issue.id,
     projectId: issue.projectId,
@@ -73,6 +84,7 @@ export function toIssue({ issue, projectKey, creator }: IssueSelect): Issue {
     estimate: issue.estimate as Estimate | null,
     needsInput: issue.needsInput,
     boardThreadId: issue.boardThreadId,
+    taskCounts,
     createdBy: actorRef(
       creator,
       issue.createdByAgentName ? { id: issue.createdByAgentKeyId, name: issue.createdByAgentName } : null
@@ -91,10 +103,17 @@ function issueWhere(ref: string): SQL {
 }
 
 /** One issue by id or key (`API-12`), as the actor may see it. */
-export async function getIssue(db: Db, actor: Actor | null, ref: string): Promise<Issue> {
-  const [row] = await select(db).where(issueWhere(ref))
+export async function getIssue(
+  deps: { db: Db; board: BoardService },
+  actor: Actor | null,
+  ref: string
+): Promise<Issue> {
+  const [row] = await select(deps.db).where(issueWhere(ref))
   if (!row || !canSeeProject(actor, row.issue.projectId)) throw notFound(`issue ${ref}`)
-  return toIssue(row)
+  const counts = actor
+    ? await taskCountsForIssues(deps.board, actor, [{ id: row.issue.id, channel: row.projectChannel }])
+    : null
+  return toIssue(row, counts?.get(row.issue.id) ?? null)
 }
 
 /** An issue by id or key with its project's key and channel, as the actor may see it. */
@@ -115,7 +134,11 @@ const PRIORITY_ORDER = sql`case ${issues.priority} when 'urgent' then 0 when 'hi
  * The filterable list. Cursors are opaque (an offset today); keep them that
  * way so this can move to keyset paging without a contract change.
  */
-export async function listIssues(db: Db, actor: Actor, query: ParsedQuery<"listIssues">) {
+export async function listIssues(
+  deps: { db: Db; board: BoardService },
+  actor: Actor,
+  query: ParsedQuery<"listIssues">
+) {
   const where: SQL[] = [query.archived ? isNotNull(issues.archivedAt) : isNull(issues.archivedAt)]
   if (actor.kind === "agent" && actor.projectScope) where.push(eq(issues.projectId, actor.projectScope))
   if (query.project?.length) {
@@ -138,7 +161,7 @@ export async function listIssues(db: Db, actor: Actor, query: ParsedQuery<"listI
         ids.includes("none") ? isNull(issues.assigneeUserId) : undefined,
         uuids.length ? inArray(issues.assigneeUserId, uuids) : undefined,
         names.length
-          ? inArray(issues.assigneeUserId, db.select({ id: users.id }).from(users).where(inArray(users.username, names)))
+          ? inArray(issues.assigneeUserId, deps.db.select({ id: users.id }).from(users).where(inArray(users.username, names)))
           : undefined
       )!
     )
@@ -154,13 +177,19 @@ export async function listIssues(db: Db, actor: Actor, query: ParsedQuery<"listI
 
   const limit = query.limit ?? 50
   const offset = decodeCursor(query.cursor)
-  const rows = await select(db)
+  const rows = await select(deps.db)
     .where(and(...where))
     .orderBy(...order)
     .limit(limit + 1)
     .offset(offset)
+  const shown = rows.slice(0, limit)
+  const counts = await taskCountsForIssues(
+    deps.board,
+    actor,
+    shown.map((row) => ({ id: row.issue.id, channel: row.projectChannel }))
+  )
   return {
-    items: rows.slice(0, limit).map(toIssue),
+    items: shown.map((row) => toIssue(row, counts.get(row.issue.id) ?? null)),
     nextCursor: rows.length > limit ? encodeCursor(offset + limit) : null,
   }
 }
@@ -222,7 +251,7 @@ export async function createIssue(
     await appendEvent(tx, { type: "issue.created", actor, projectId: project.id, issueId: issue.id, messageId: root.id })
     return issue.id
   })
-  return getIssue(deps.db, actor, id)
+  return getIssue(deps, actor, id)
 }
 
 /** One field's change, as the Issue shape has the values. */
@@ -271,7 +300,7 @@ export async function updateIssue(
     await tx.update(issues).set(set).where(eq(issues.id, current.id))
     await postIssueEvent(deps, tx, actor, found, "issue.updated", changes)
   })
-  return getIssue(deps.db, actor, found.issue.id)
+  return getIssue(deps, actor, found.issue.id)
 }
 
 /** Archives (or restores) an issue. People only: agents can't archive. */
@@ -298,7 +327,7 @@ export async function archiveIssue(
       await (archived ? gateway.labels(root, { set: { "bord.archived": "true" } }) : gateway.labels(root, { unset: ["bord.archived"] }))
     }
   })
-  return getIssue(deps.db, actor, found.issue.id)
+  return getIssue(deps, actor, found.issue.id)
 }
 
 /**

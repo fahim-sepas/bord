@@ -57,6 +57,18 @@ export function issueKey(projectKey: string, number: number) {
 /** Path param: an issue's id (UUID) or its key (`API-12`). */
 export const IssueRef = z.string().min(1)
 
+/**
+ * Progress over an issue's board tasks. `total` excludes canceled tasks;
+ * `completed` and `blocked` count those effective states (a lapsed claim
+ * counts as ready). `blocked` includes tasks held by the approval gate.
+ */
+export const TaskCounts = z.object({
+  total: z.number().int().nonnegative(),
+  completed: z.number().int().nonnegative(),
+  blocked: z.number().int().nonnegative(),
+})
+export type TaskCounts = z.infer<typeof TaskCounts>
+
 export const Issue = z.object({
   id: Id,
   projectId: Id,
@@ -79,6 +91,12 @@ export const Issue = z.object({
   needsInput: z.boolean(),
   /** Root message of the issue's thread on board. The thread is the issue's timeline. */
   boardThreadId: BoardMessageId.nullable(),
+  /**
+   * Progress over the issue's tasks, for list rows and cards without a task
+   * fetch. Null when board is unavailable; absent on writes that don't read
+   * board yet. Canceled tasks don't count toward `total`.
+   */
+  taskCounts: TaskCounts.nullable().optional(),
   createdBy: ActorRef,
   archivedAt: Timestamp.nullable(),
   createdAt: Timestamp,
