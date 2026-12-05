@@ -19,8 +19,10 @@ pnpm db:seed              # ronin (admin), alice, bob; agent key for claude → 
 pnpm dev                  # api http://localhost:4000, web http://localhost:3000
 ```
 
+Sign in at http://localhost:3000/login as `ronin` / `bord-dev-password` (or alice, bob).
+Auth is [better-auth](https://better-auth.com) with username + password; agents use agent keys:
+
 ```bash
-curl -H 'x-bord-user: ronin' localhost:4000/api/v1/issues
 curl -H "Authorization: Bearer $(cat .dev-agent-key)" localhost:4000/api/v1/me   # "claude via ronin"
 ```
 
