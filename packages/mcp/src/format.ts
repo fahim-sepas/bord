@@ -190,18 +190,20 @@ export function renderTask(task: Task): string {
 }
 
 export function renderTaskWait(wait: TaskWait, from?: string): string {
-  const lines = [
-    wait.changed
+  const head =
+    wait.reason === "state"
       ? `Task ${wait.task.id} is now ${wait.task.state}${from ? ` (was ${from})` : ""}.`
-      : `Still ${wait.task.state} after waiting: nothing changed yet. Call wait_for_task again to keep waiting.`,
-    renderTask(wait.task),
-  ]
-  if (wait.replies.length > 0) {
-    lines.push("Latest replies in the task's thread (oldest first):")
-    for (const reply of wait.replies) {
-      lines.push(`- ${reply.authorDisplay} (${reply.createdAt}): ${shorten(reply.body, 1000)}`)
-    }
+      : wait.reason === "reply"
+        ? `Someone replied while task ${wait.task.id} is still ${wait.task.state}: read it below.`
+        : `Still ${wait.task.state} after waiting: nothing changed yet. Call wait_for_task again to keep waiting.`
+  const lines = [head, renderTask(wait.task)]
+  const list = (title: string, comments: TaskWait["replies"]) => {
+    if (comments.length === 0) return
+    lines.push(title)
+    for (const c of comments) lines.push(`- ${c.authorDisplay} (${c.createdAt}): ${shorten(c.body, 1000)}`)
   }
+  list("Latest replies in the task's thread (oldest first):", wait.replies)
+  list("New comments on the issue (oldest first):", wait.comments)
   return lines.join("\n")
 }
 

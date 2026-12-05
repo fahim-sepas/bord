@@ -7,7 +7,7 @@ import type { Config } from "../config.ts"
 import { s3BlobStore } from "./blob-s3.ts"
 import { BoardGateway } from "./gateway.ts"
 import { BoardIdentity } from "./identity.ts"
-import { bordLabelGuard, refuseReservedLabelChange } from "./label-guard.ts"
+import { bordLabelGuard, guardBoardRequest } from "./label-guard.ts"
 
 export const BOARD_BASE_PATH = "/api/board"
 
@@ -53,7 +53,8 @@ export function createBoardService(config: Config, db: Db) {
 
   /** Serves `/api/board/*`: rewrites the request to act as `actor`, then hands it to board. */
   async function serve(request: Request, actor: Actor | null): Promise<Response> {
-    const refused = await refuseReservedLabelChange(request)
+    // Only the routes people and `vb` need, and never a `bord.*` label.
+    const refused = await guardBoardRequest(request, BOARD_BASE_PATH)
     if (refused) return refused
     const headers = identity.headersFor(actor, actor ? await scopeOf(actor) : null, request.headers)
     const hasBody = request.method !== "GET" && request.method !== "HEAD"

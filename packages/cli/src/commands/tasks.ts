@@ -1,4 +1,5 @@
 import type { BlockTask, CreateTask, TaskListQuery, TaskState, TaskWait } from "@bord/contracts"
+import { BordApiError } from "@bord/sdk"
 import type { Command, HandlerArgs, OptionSpec } from "../args.ts"
 import {
   argBool,
@@ -512,8 +513,8 @@ export const taskCommands: Command[] = [
     path: ["tasks", "wait"],
     summary: "Wait until a task changes, e.g. until a person answers its question",
     details: [
-      "Holds until the task's state is no longer what it is now (or --while),\nthen prints it with the latest replies in its thread, where a person's\nanswer lands. Use it after `bord tasks block`, instead of polling.",
-      "Exits 0 when the task changed, 1 when the timeout came first (like\n`vb wait`). An answered task is usually ready again, not yours: claim it\nbefore you go on.",
+      "Holds until the task's state is no longer what it is now (or --while), or\nsomeone else replies in its thread or comments on its issue, then prints it\nwith the latest replies, where a person's answer lands. Use it after\n`bord tasks block`, instead of polling.",
+      "Exits 0 when something happened, 1 when the timeout came first (like\n`vb wait`). An answered task is usually ready again, not yours: claim it\nbefore you go on.",
     ],
     positionals: [{ name: "task", description: "Task id", required: true }],
     options: [
@@ -539,30 +540,46 @@ export const taskCommands: Command[] = [
       }
       let from = whileRaw as TaskState | undefined
       const deadline = Date.now() + total * 1000
-      let result: TaskWait
-      // The api holds each call up to 120s; keep calling until the deadline.
+      let result: TaskWait | undefined
+      // The api holds each call up to 120s; keep calling until something
+      // happens or the deadline. A dropped connection or a 5xx (the api
+      // restarting) is retried after a pause, not the end of the wait.
       for (;;) {
         const left = Math.ceil((deadline - Date.now()) / 1000)
-        result = await ctx.client.tasks.wait(taskId, {
-          ...(from ? { while: from } : {}),
-          timeout: Math.max(1, Math.min(120, left)),
-        })
-        if (result.changed || Date.now() >= deadline - 500) break
-        from = result.task.state
+        if (result && (result.reason !== "timeout" || left <= 0)) break
+        try {
+          result = await ctx.client.tasks.wait(taskId, {
+            ...(from ? { while: from } : {}),
+            timeout: Math.max(1, Math.min(120, left)),
+          })
+          if (result.reason === "timeout") from = result.task.state
+        } catch (error) {
+          const transient = !(error instanceof BordApiError) || error.status >= 500
+          if (!transient || Date.now() > deadline - 2_000) throw error
+          await new Promise((resolve) => setTimeout(resolve, 2_000))
+        }
       }
       if (ctx.json) ctx.out(JSON.stringify(result, null, 2))
       else {
         ctx.out(
-          result.changed
+          result.reason === "state"
             ? `Task ${taskId} is now ${result.task.state}${from ? ` (was ${from})` : ""}`
-            : `Task ${taskId} is still ${result.task.state}`
+            : result.reason === "reply"
+              ? `Task ${taskId} is still ${result.task.state}, and someone replied`
+              : `Task ${taskId} is still ${result.task.state}`
         )
-        for (const reply of result.replies) {
-          ctx.out(`  ${reply.authorDisplay} · ${formatTimestamp(reply.createdAt)}`)
-          for (const line of reply.body.split("\n")) ctx.out(`    ${line}`)
+        const show = (title: string, comments: TaskWait["replies"]) => {
+          if (comments.length === 0) return
+          ctx.out(title)
+          for (const comment of comments) {
+            ctx.out(`  ${comment.authorDisplay} · ${formatTimestamp(comment.createdAt)}`)
+            for (const line of comment.body.split("\n")) ctx.out(`    ${line}`)
+          }
         }
+        show("Replies in the task's thread:", result.replies)
+        show("New comments on the issue:", result.comments)
       }
-      if (!result.changed) throw new CliError(`nothing changed within ${formatSeconds(total)}`)
+      if (result.reason === "timeout") throw new CliError(`nothing changed within ${formatSeconds(total)}`)
     },
   },
   {

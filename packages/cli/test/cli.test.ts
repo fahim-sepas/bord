@@ -436,10 +436,12 @@ describe("tasks wait", () => {
     const result = await run(
       () =>
         ++n === 1
-          ? json({ task: task("1843", { state: "blocked" }), changed: false, replies: [] })
+          ? json({ task: task("1843", { state: "blocked" }), changed: false, reason: "timeout", replies: [], comments: [] })
           : json({
               task: task("1843", { state: "claimed" }),
               changed: true,
+              reason: "state",
+              comments: [],
               replies: [
                 {
                   id: "1900",
@@ -465,7 +467,7 @@ describe("tasks wait", () => {
 
   it("exits 1 when nothing changes in time", async () => {
     const result = await run(
-      () => json({ task: task("1843", { state: "blocked" }), changed: false, replies: [] }),
+      () => json({ task: task("1843", { state: "blocked" }), changed: false, reason: "timeout", replies: [], comments: [] }),
       ["tasks", "wait", "1843", "--timeout", "1s", "--while", "blocked"]
     )
     expect(result.code).toBe(1)

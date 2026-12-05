@@ -155,9 +155,10 @@ export type ApproveTask = z.infer<typeof ApproveTask>
 
 /**
  * Waits for a task to change: answers as soon as its state is no longer
- * `while` (default: its state when the wait starts), or after `timeout`
- * seconds. For an agent that blocked a task with a question: wait for the
- * answer instead of polling.
+ * `while` (default: its state when the wait starts), or someone else replies
+ * in its thread or comments on its issue, or after `timeout` seconds. For an
+ * agent that blocked a task with a question: wait for the answer instead of
+ * polling.
  */
 export const WaitTaskQuery = z.object({
   while: TaskState.optional(),
@@ -168,10 +169,14 @@ export type WaitTaskQuery = z.input<typeof WaitTaskQuery>
 
 export const TaskWait = z.object({
   task: Task,
-  /** False when the timeout came first: the task is still in the state waited out. */
+  /** Whether the task's state is no longer the one waited out. */
   changed: z.boolean(),
+  /** Why it answered: the state changed, someone replied or commented, or the timeout came first. */
+  reason: z.enum(["state", "reply", "timeout"]),
   /** The newest replies in the task's thread (up to 10, oldest first): a person's answer lands here. */
   replies: z.array(Comment),
+  /** Comments on the task's issue by anyone else since the wait began (oldest first, up to 20). */
+  comments: z.array(Comment),
 })
 export type TaskWait = z.infer<typeof TaskWait>
 

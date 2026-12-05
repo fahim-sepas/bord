@@ -322,10 +322,12 @@ describe("bord MCP server", () => {
     const { fetch, calls } = router({
       "/api/v1/tasks/202/wait": () =>
         ++n === 1
-          ? json({ task: blocked, changed: false, replies: [] })
+          ? json({ task: blocked, changed: false, reason: "timeout", replies: [], comments: [] })
           : json({
               task: task({ state: "claimed" }),
               changed: true,
+              reason: "state",
+              comments: [],
               replies: [
                 {
                   id: "301",

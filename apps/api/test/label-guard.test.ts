@@ -1,6 +1,8 @@
 import type { Issue } from "@bord/contracts"
 import type { UserRow } from "@bord/db"
+import type { MiddlewareContext } from "@vercel/board"
 import { afterAll, beforeAll, describe, expect, it } from "vitest"
+import { asBord, bordLabelGuard } from "../src/board/label-guard.ts"
 import { startApi, type TestApi } from "./harness.ts"
 
 let api: TestApi
@@ -36,12 +38,12 @@ afterAll(async () => {
 describe("bord.* labels are bord's own", () => {
   it("drops posts and replies through /api/board that carry them", async () => {
     const forged = await board("/messages", { channel: "projects/lbl", text: "x", labels: { "bord.issue": issue.id } }, { user: alice })
-    expect(forged.status).toBe(422)
-    expect(forged.body.error).toMatchObject({ code: "dropped" })
+    expect(forged.status).toBe(403)
+    expect(forged.body.error).toMatchObject({ code: "forbidden" })
     expect(forged.body.error!.message).toContain("bord.issue")
 
     const reply = await board("/messages", { re: taskId, text: "x", labels: { "bord.event": "issue.updated" } }, { key: claudeKey })
-    expect(reply.status).toBe(422)
+    expect(reply.status).toBe(403)
 
     // Other labels, and none, are fine.
     expect((await board("/messages", { channel: "projects/lbl", text: "ok", labels: { status: "open" } }, { user: alice })).status).toBe(201)
@@ -50,7 +52,7 @@ describe("bord.* labels are bord's own", () => {
 
   it("drops tasks made through /api/board that carry them", async () => {
     const forged = await board("/tasks", { channel: "projects/lbl", text: "t", labels: { "bord.kind": "task" } }, { user: alice })
-    expect(forged.status).toBe(422)
+    expect(forged.status).toBe(403)
     expect((await board("/tasks", { channel: "projects/lbl", text: "t", labels: { step: "one" } }, { user: alice })).status).toBe(201)
   })
 
@@ -64,6 +66,54 @@ describe("bord.* labels are bord's own", () => {
 
     const tasks = await api.as(alice).tasks.list(issue.key)
     expect(tasks.items.map((t) => t.id)).toContain(taskId) // still bord's task of this issue
+  })
+
+  it("refuses them however the path or route is dressed up", async () => {
+    // Board drops a trailing slash when it routes; the mount refuses the path instead.
+    const slash = await board(`/messages/${taskId}/labels/`, { set: { "bord.issue": "x" } }, { user: alice })
+    expect(slash.status).toBe(404)
+    expect((await board(`//messages/${taskId}/labels`, { set: { "bord.issue": "x" } }, { user: alice })).status).toBe(404)
+    // Batches and schedules carry labels too.
+    const batch = await board("/tasks/batch", { channel: "projects/lbl", tasks: [{ text: "a", labels: { "bord.kind": "task" } }] }, { user: alice })
+    expect(batch.status).toBe(403)
+    const schedule = await board("/schedules", { channel: "projects/lbl", text: "later", in: "1h", labels: { "bord.issue": issue.id } }, { user: alice })
+    expect(schedule.status).toBe(403)
+    // Making an existing thread (an issue's root) a task is bord's to do.
+    const reTask = await board("/tasks", { re: issue.boardThreadId }, { key: claudeKey })
+    expect(reTask.status).toBe(403)
+  })
+
+  it("only opens the routes people and vb need", async () => {
+    // Registering a sync key would allow /sync/imports, which sets labels unchecked.
+    const watchers = await board("/watchers", { watch: {}, sync: [{ key: "evil", platform: "slack" }] }, { user: alice })
+    expect(watchers.status).toBe(403)
+    const imports = await board("/sync/imports", { op: "labels", from: "evil", message: taskId, set: { "bord.issue": "x" } }, { user: alice })
+    expect(imports.status).toBe(403)
+    expect((await board("/grants", { principals: ["*"], can: { "*": ["manage"] } }, { user: alice })).status).toBe(403)
+    // Reads, posts and task work pass.
+    expect((await api.request("/api/board/me", { headers: { "x-bord-user": alice.id } })).status).toBe(200)
+    expect((await board(`/messages/${taskId}/reactions`, { emoji: "eyes" }, { user: alice })).status).toBeLessThan(300)
+  })
+
+  it("lets bord's own exemption through only for its HTTP writes, not timers", async () => {
+    const run = (source: MiddlewareContext["source"]) => {
+      let passed = false
+      const context = {
+        write: { kind: "post", channel: "projects/lbl", re: null, text: "x", labels: { "bord.issue": issue.id }, attachments: [] },
+        source,
+        respond: async () => {},
+        next: async () => {
+          passed = true
+        },
+      } as unknown as MiddlewareContext
+      return asBord(async () => {
+        await bordLabelGuard(context)
+        return passed
+      })
+    }
+    expect(await run({ kind: "api" })).toBe(true)
+    expect(await run({ kind: "schedule", id: "s1" } as unknown as MiddlewareContext["source"])).toBe(false)
+    expect(await run({ kind: "client", name: null } as unknown as MiddlewareContext["source"])).toBe(true)
   })
 
   it("leaves bord's own writes alone", async () => {

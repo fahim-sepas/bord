@@ -157,10 +157,11 @@ export async function issueTaskMessages(
   list: (query: TasksQuery) => Promise<TasksPage>,
   issue: { id: string; channel: string }
 ): Promise<MessageView[]> {
-  return taskMessages(list, {
+  const messages = await taskMessages(list, {
     channel: issue.channel,
     label: [`${TASK_ISSUE_LABEL}=${issue.id}`],
   })
+  return messages.filter((message) => taskIssueId(message) === issue.id)
 }
 
 /**
@@ -221,7 +222,7 @@ export async function taskCountsForIssues(
         label: [`${TASK_ISSUE_LABEL}=${group.map(({ id }) => id).join("|")}`],
       })
       for (const message of messages) {
-        const issueId = message.labels[TASK_ISSUE_LABEL]
+        const issueId = taskIssueId(message)
         const counters = issueId ? wanted.get(issueId) : undefined
         if (!counters) continue
         const state = effectiveState(message, now)
@@ -261,13 +262,25 @@ export type SystemBoard = ReturnType<typeof systemBoard>
 
 // ── operations ──────────────────────────────────────────────────────────────
 
+/**
+ * The issue a board task belongs to, or null when the message isn't a task of
+ * an issue. An issue's own root never is, even if board was told to make its
+ * thread a task.
+ */
+export function taskIssueId(message: MessageView): string | null {
+  const issueId = message.labels[TASK_ISSUE_LABEL]
+  if (!message.task || message.re !== null || !issueId || !UUID.test(issueId)) return null
+  if (message.labels["bord.kind"] === "issue") return null
+  return issueId
+}
+
 /** A task the caller may read, with its issue. 404 for anything that isn't one of our tasks. */
 async function loadTask(deps: Deps, actor: Actor, gw: BoardActorClient, ref: string) {
   if (!/^[0-9]{1,30}$/.test(ref)) throw notFound(`task ${ref}`)
   const thread = await gw.thread(ref, { limit: 1 })
   const message = thread.message
-  const issueId = message.labels[TASK_ISSUE_LABEL]
-  if (message.id !== ref || !message.task || !issueId || !UUID.test(issueId)) throw notFound(`task ${ref}`)
+  const issueId = taskIssueId(message)
+  if (message.id !== ref || !issueId) throw notFound(`task ${ref}`)
   const issue = await findIssueContext(deps.db, actor, issueId)
   if (issue.channel !== message.channel) throw notFound(`task ${ref}`)
   return { message, issue }

@@ -35,7 +35,7 @@ describe("waiting on a task", () => {
 
     const result = await waiting
     expect(Date.now() - started).toBeLessThan(10_000)
-    expect(result.changed).toBe(true)
+    expect(result).toMatchObject({ changed: true, reason: "state" })
     expect(result.task.state).not.toBe("blocked")
     expect(result.replies.at(-1)).toMatchObject({ body: "Per-user, 60/min", author: { kind: "user", username: "alice" } })
   })
@@ -45,13 +45,26 @@ describe("waiting on a task", () => {
     const started = Date.now()
     const result = await api.asAgent(claudeKey).tasks.wait(task.id, { timeout: 1 })
     expect(Date.now() - started).toBeGreaterThanOrEqual(900)
-    expect(result).toMatchObject({ changed: false, task: { id: task.id, state: "ready" }, replies: [] })
+    expect(result).toMatchObject({ changed: false, reason: "timeout", task: { id: task.id, state: "ready" }, replies: [], comments: [] })
   })
 
   it("waits out a given state, answering at once when the task is already past it", async () => {
     const { task } = await api.as(alice).tasks.create(issue.key, { text: "Already ready" })
     const result = await api.asAgent(claudeKey).tasks.wait(task.id, { while: "blocked", timeout: 30 })
-    expect(result).toMatchObject({ changed: true, task: { state: "ready" } })
+    expect(result).toMatchObject({ changed: true, reason: "state", task: { state: "ready" } })
+  })
+
+  it("wakes on a person's comment on the issue, though the task stays blocked", async () => {
+    const agent = api.asAgent(claudeKey)
+    const { task } = await agent.tasks.create(issue.key, { text: "Choose a name" })
+    await agent.tasks.block(task.id, { question: "foo or bar?" })
+    const waiting = agent.tasks.wait(task.id, { timeout: 20 })
+    await new Promise((resolve) => setTimeout(resolve, 300))
+    await agent.comments.create(issue.key, { body: "my own note doesn't count" })
+    await api.as(alice).comments.create(issue.key, { body: "bar, please" })
+    const result = await waiting
+    expect(result).toMatchObject({ changed: false, reason: "reply", task: { state: "blocked" } })
+    expect(result.comments.map((c) => c.body)).toEqual(["bar, please"])
   })
 
   it("404s for a task that isn't there", async () => {

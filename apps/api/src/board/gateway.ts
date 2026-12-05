@@ -61,6 +61,7 @@ export class BoardGateway {
           new Request(url, {
             method,
             headers,
+            ...(init.signal ? { signal: init.signal } : {}),
             ...(init.body !== undefined ? { body: JSON.stringify(init.body) } : {}),
           })
         )
@@ -76,7 +77,7 @@ export class BoardGateway {
 type Call = (
   method: "GET" | "POST",
   path: string,
-  init: { query?: Query; body?: unknown }
+  init: { query?: Query; body?: unknown; signal?: AbortSignal }
 ) => Promise<unknown>
 
 const id = (value: string) => encodeURIComponent(value)
@@ -133,8 +134,8 @@ export class BoardActorClient {
     channel?: string
     re?: string
     label?: string[]
-  }) {
-    return (await this.#call("GET", "/events", { query })) as { events: BoardEventView[]; cursor: string }
+  }, signal?: AbortSignal) {
+    return (await this.#call("GET", "/events", { query, signal })) as { events: BoardEventView[]; cursor: string }
   }
 
   async threads(query: { channel?: string; label?: string[]; text?: string; after?: string; limit?: number }) {

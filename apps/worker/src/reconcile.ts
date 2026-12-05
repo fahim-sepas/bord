@@ -18,14 +18,11 @@
  *
  * Board has no API to append `task.expired` for a lapsed claim ourselves.
  */
-import { TASK_ISSUE_LABEL } from "@bord/contracts"
 import { type Db, eventLog } from "@bord/db"
 import type { Board } from "@vercel/board"
 import { and, eq, sql } from "drizzle-orm"
 import { applyDerivedState, recordEvent } from "../../api/src/services/derived-state.ts"
-import { systemBoard } from "../../api/src/services/tasks.ts"
-
-const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+import { systemBoard, taskIssueId } from "../../api/src/services/tasks.ts"
 
 /** Reports each claim whose lease ran out once. Returns how many it reported. */
 export async function sweepLapsedLeases(deps: { db: Db; team: Board }, now = Date.now()): Promise<number> {
@@ -42,8 +39,8 @@ export async function sweepLapsedLeases(deps: { db: Db; team: Board }, now = Dat
     })
     for (const { message } of tasks) {
       const claim = message.task?.claim
-      const issueId = message.labels[TASK_ISSUE_LABEL]
-      if (!claim || Date.parse(claim.until) > now || !issueId || !UUID.test(issueId)) continue
+      const issueId = taskIssueId(message)
+      if (!claim || Date.parse(claim.until) > now || !issueId) continue
       const [seen] = await deps.db
         .select({ id: eventLog.id })
         .from(eventLog)
