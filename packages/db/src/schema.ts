@@ -8,6 +8,7 @@
  */
 import { sql } from "drizzle-orm"
 import {
+  bigint,
   bigserial,
   boolean,
   check,
@@ -247,9 +248,51 @@ export const eventLog = bord.table(
     messageId: text("message_id"),
     /** For per-user events (inbox): only this user receives it. */
     userId: uuid("user_id"),
+    /** Event payload (BordEvent.data in contracts). */
+    data: jsonb("data").notNull().default({}),
     at: timestamp("at", { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [index("event_log_issue").on(t.issueId)]
+)
+
+/**
+ * Where each worker consumer has read up to: `event_log` (an event id) and
+ * `board` (a board event cursor). One row per consumer.
+ */
+export const workerCursors = bord.table("worker_cursors", {
+  name: text("name").primaryKey(),
+  position: text("position").notNull(),
+  updatedAt: updatedAt(),
+})
+
+/**
+ * One outgoing webhook delivery: an event for a webhook, with its attempts.
+ * The worker retries `pending` ones with backoff until `delivered` or `failed`.
+ */
+export const webhookDeliveries = bord.table(
+  "webhook_deliveries",
+  {
+    id: id(),
+    webhookId: uuid("webhook_id")
+      .notNull()
+      .references(() => webhooks.id, { onDelete: "cascade" }),
+    eventId: bigint("event_id", { mode: "number" }).notNull(),
+    eventType: text("event_type").notNull(),
+    /** `pending` (to try, at `next_attempt_at`), `delivered`, or `failed` (gave up). */
+    status: text("status").notNull().default("pending"),
+    attempts: integer("attempts").notNull().default(0),
+    nextAttemptAt: timestamp("next_attempt_at", { withTimezone: true }).notNull().defaultNow(),
+    lastAttemptAt: timestamp("last_attempt_at", { withTimezone: true }),
+    /** HTTP status of the last attempt, null when it didn't get one. */
+    responseStatus: integer("response_status"),
+    lastError: text("last_error"),
+    createdAt: createdAt(),
+    deliveredAt: timestamp("delivered_at", { withTimezone: true }),
+  },
+  (t) => [
+    uniqueIndex("webhook_deliveries_unique").on(t.webhookId, t.eventId),
+    index("webhook_deliveries_due").on(t.status, t.nextAttemptAt),
+  ]
 )
 
 export type UserRow = typeof users.$inferSelect
@@ -262,3 +305,4 @@ export type SavedViewRow = typeof savedViews.$inferSelect
 export type InboxItemRow = typeof inboxItems.$inferSelect
 export type WebhookRow = typeof webhooks.$inferSelect
 export type EventLogRow = typeof eventLog.$inferSelect
+export type WebhookDeliveryRow = typeof webhookDeliveries.$inferSelect

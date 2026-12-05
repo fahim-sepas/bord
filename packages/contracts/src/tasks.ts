@@ -154,3 +154,8 @@ export type ApproveTask = z.infer<typeof ApproveTask>
 
 /** Path params for task routes. */
 export const TaskRef = z.string().min(1)
+
+/** `blocked.kind` of a task held by the project's approval gate. */
+export const TASK_APPROVAL_KIND = "approval"
+/** `blocked.kind` of a task blocked with a question for a person. */
+export const TASK_QUESTION_KIND = "question"
