@@ -13,7 +13,7 @@ import { UserAvatar } from "@/components/common/actor"
 import { LabelChip } from "@/components/common/label-chip"
 import { PriorityIcon } from "@/components/common/priority-icon"
 import { StateIcon } from "@/components/common/state-icon"
-import { DueChip, EstimateChip, NeedsInputBadge, useIssueEditor } from "@/components/issues/issue-row"
+import { DueChip, EstimateChip, NeedsInputBadge, TaskProgress, useIssueEditor } from "@/components/issues/issue-row"
 import { useAppCommands } from "@/components/shell/app-commands"
 import { Button } from "@/components/ui/button"
 import { kanban } from "@/lib/kanban"
@@ -144,10 +144,11 @@ function KanbanCard({ issue, users }: { issue: Issue; users: User[] }) {
       >
         {issue.title}
       </Link>
-      {issue.needsInput || issue.labels.length || issue.estimate || issue.dueDate ? (
+      {issue.needsInput || issue.labels.length || issue.estimate || issue.dueDate || issue.taskCounts?.total ? (
         <div className="flex flex-wrap items-center gap-1">
           {issue.needsInput ? <NeedsInputBadge /> : null}
           {issue.estimate ? <EstimateChip estimate={issue.estimate} /> : null}
+          <TaskProgress counts={issue.taskCounts} />
           <DueChip issue={issue} />
           {issue.labels.slice(0, 3).map((label) => (
             <LabelChip key={label} label={label} />

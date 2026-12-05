@@ -14,9 +14,14 @@ function Progress({
   className,
   children,
   value,
+  indicatorClassName,
+  trackClassName,
   ...props
 }: Omit<React.ComponentProps<typeof ProgressRoot>, "children"> & {
   children?: React.ReactNode
+  /** Extra classes for the bar itself, e.g. a tone for a blocked count. */
+  indicatorClassName?: string
+  trackClassName?: string
 }) {
   return (
     <ProgressRoot
@@ -26,8 +31,8 @@ function Progress({
       {...props}
     >
       {children}
-      <ProgressTrack>
-        <ProgressIndicator />
+      <ProgressTrack className={trackClassName}>
+        <ProgressIndicator className={indicatorClassName} />
       </ProgressTrack>
     </ProgressRoot>
   )
