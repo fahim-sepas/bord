@@ -25,9 +25,38 @@ function shorten(text: string, max = NOTE_MAX): string {
 
 export function actorLabel(actor: ActorRef | null | undefined): string {
   if (!actor) return "unknown"
+  if (actor.kind === "system") return actor.displayName
   return actor.kind === "agent"
     ? actor.displayName
     : `${actor.displayName} (@${actor.username})`
+}
+
+/** `(userId) => username`, from `users.list`, for user ids in timeline changes. */
+export type UserNameLookup = (userId: string) => string | undefined
+
+const CHANGE_FIELD_LABELS: Record<string, string> = {
+  assigneeUserId: "assignee",
+  dueDate: "due",
+}
+
+function changeFieldLabel(field: string): string {
+  return CHANGE_FIELD_LABELS[field] ?? field
+}
+
+function renderChangeValue(
+  field: string,
+  value: unknown,
+  names?: UserNameLookup
+): string {
+  if (field === "assigneeUserId" && typeof value === "string") {
+    return names?.(value) ?? value
+  }
+  if (value === null || value === undefined) return "none"
+  if (Array.isArray(value)) {
+    return value.length === 0 ? "none" : value.join(", ")
+  }
+  if (typeof value === "object") return JSON.stringify(value)
+  return String(value)
 }
 
 function pageText<T>(
@@ -194,7 +223,10 @@ export function renderRenewedTask(renewed: RenewedTask): string {
   return `Renewed task ${renewed.task.id}; lease now until ${renewed.until}.\n${renderTask(renewed.task)}`
 }
 
-export function renderTimeline(page: Page<TimelineEntry>): string {
+export function renderTimeline(
+  page: Page<TimelineEntry>,
+  names?: UserNameLookup
+): string {
   return pageText(page, "The timeline is empty.", (entry) => {
     const at = entry.at
     switch (entry.kind) {
@@ -202,10 +234,16 @@ export function renderTimeline(page: Page<TimelineEntry>): string {
         return `${at} comment ${actorLabel(entry.comment.author)}: ${shorten(entry.comment.body, BODY_MAX)}`
       case "issue_created":
         return `${at} issue created by ${actorLabel(entry.actor)}`
-      case "issue_updated":
-        return `${at} issue updated by ${actorLabel(entry.actor)}: ${entry.changes
-          .map((change) => `${change.field}: ${shorten(JSON.stringify(change.from), 60)} → ${shorten(JSON.stringify(change.to), 60)}`)
-          .join("; ")}`
+      case "issue_updated": {
+        const changes = entry.changes
+          .map(
+            (change) =>
+              `${changeFieldLabel(change.field)}: ${renderChangeValue(change.field, change.from, names)} → ${renderChangeValue(change.field, change.to, names)}`
+          )
+          .join("; ")
+        const note = entry.note ? ` (${entry.note})` : ""
+        return `${at} issue updated by ${actorLabel(entry.actor)}: ${changes}${note}`
+      }
       case "task_event":
         return `${at} task ${entry.taskId} ${entry.state} by ${actorLabel(entry.actor)}: ${shorten(entry.text, BODY_MAX)}`
       default:

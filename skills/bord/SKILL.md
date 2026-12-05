@@ -103,8 +103,8 @@ approve. Check the project's setting with `list_projects`.
 
 | What | MCP tool | CLI |
 | --- | --- | --- |
-| Who am I | `whoami` | `bord whoami` |
-| Projects | `list_projects` | `bord projects` |
+| Who am I | `whoami` | `bord me` |
+| Projects | `list_projects` | `bord projects list` |
 | Find issues | `list_issues` | `bord issues list` |
 | Read an issue | `get_issue` | `bord issues show API-12` |
 | Create an issue | `create_issue` | `bord issues create` |
@@ -119,6 +119,7 @@ approve. Check the project's setting with `list_projects`.
 | Complete | `complete_task` | `bord tasks complete <task-id> "..."` |
 | Fail | `fail_task` | `bord tasks fail <task-id> "..."` |
 | Ask a human | `block_task_with_question` | `bord tasks block <task-id> "..."` |
+| Answer and unblock | `unblock_task` | `bord tasks unblock <task-id> --answer "..."` |
 | Inbox | `list_inbox` | `bord inbox` |
 
 The CLI is under active development; when a command differs, `bord --help` wins. The MCP tool
