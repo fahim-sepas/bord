@@ -1,11 +1,13 @@
 import type { Handlers } from "../http/router.ts"
 import { commentHandlers } from "./comments.ts"
+import { eventHandlers } from "./events.ts"
 import { identityHandlers } from "./identity.ts"
 import { issueHandlers } from "./issues.ts"
 import { metaHandlers } from "./meta.ts"
 import { projectHandlers } from "./projects.ts"
 import { relationHandlers } from "./relations.ts"
 import { timelineHandlers } from "./timeline.ts"
+import { viewHandlers } from "./views.ts"
 
 /**
  * Every implemented route. Anything in the contract that isn't here answers
@@ -21,4 +23,6 @@ export const handlers: Handlers = {
   ...relationHandlers,
   ...commentHandlers,
   ...timelineHandlers,
+  ...viewHandlers,
+  ...eventHandlers,
 }
