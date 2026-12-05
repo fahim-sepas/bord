@@ -1,6 +1,6 @@
-import { eventLog, issues } from "@bord/db"
+import { eventLog, issues, projects } from "@bord/db"
 import type { ThreadView } from "@vercel/board"
-import { and, desc, eq } from "drizzle-orm"
+import { and, desc, eq, inArray } from "drizzle-orm"
 import { afterAll, beforeAll, describe, expect, it } from "vitest"
 import { effectiveState, toTask } from "../src/services/tasks.ts"
 import { startApi, type TestApi } from "./harness.ts"
@@ -20,6 +20,8 @@ beforeAll(async () => {
 })
 
 afterAll(async () => {
+  // The test database is shared by every file: leave no issues (or their inbox items) behind.
+  await api?.db.delete(projects).where(inArray(projects.key, ["TSK", "GATE"]))
   await api?.stop()
 })
 

@@ -1,5 +1,5 @@
-import { eventLog, inboxItems } from "@bord/db"
-import { desc, eq } from "drizzle-orm"
+import { eventLog, inboxItems, projects } from "@bord/db"
+import { desc, eq, inArray } from "drizzle-orm"
 import { afterAll, beforeAll, describe, expect, it } from "vitest"
 import { startApi, type TestApi } from "./harness.ts"
 
@@ -17,6 +17,8 @@ beforeAll(async () => {
 })
 
 afterAll(async () => {
+  // The test database is shared by every file: leave no issues (or their inbox items) behind.
+  await api?.db.delete(projects).where(inArray(projects.key, ["KEYS"]))
   await api?.stop()
 })
 
