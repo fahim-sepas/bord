@@ -420,14 +420,25 @@ export function createBordMcpServer(options: BordMcpServerOptions): McpServer {
       annotations: { readOnlyHint: true },
     },
     ({ issue, limit, cursor }) =>
-      run(
-        () =>
-          client.timeline.get(issue, {
-            limit,
-            cursor,
-          } as TimelineQuery),
-        renderTimeline
-      )
+      (async () => {
+        try {
+          const [page, users] = await Promise.all([
+            client.timeline.get(issue, { limit, cursor } as TimelineQuery),
+            // Names make user ids in changes readable; the timeline still works
+            // when the user list is unavailable.
+            client.users.list().catch(() => null),
+          ])
+          const names = new Map(
+            (users?.items ?? []).map((user) => [user.id, user.username])
+          )
+          return ok(
+            page,
+            renderTimeline(page, (userId) => names.get(userId))
+          )
+        } catch (error) {
+          return fail(error)
+        }
+      })()
   )
 
   // ── tasks ────────────────────────────────────────────────────────────────
@@ -642,13 +653,37 @@ export function createBordMcpServer(options: BordMcpServerOptions): McpServer {
       )
   )
 
+  server.registerTool(
+    "unblock_task",
+    {
+      title: "Unblock a task (answer a question)",
+      description:
+        "Answer a blocked task and release it back to ready, posting the answer as a reply in the task's thread when given. Usually a person does this from the issue timeline; people using MCP may use it. Agents should not unblock their own question unless a human explicitly gave the answer — wait for that answer instead of guessing.",
+      inputSchema: {
+        task: z.string().min(1).describe("Task id."),
+        answer: z
+          .string()
+          .min(1)
+          .max(10_000)
+          .optional()
+          .describe("Reply to the question; posted in the task's thread."),
+      },
+    },
+    ({ task, answer }) =>
+      run(
+        () => client.tasks.unblock(task, answer === undefined ? {} : { answer }),
+        (unblocked) =>
+          `Unblocked task ${unblocked.id} [${unblocked.state}].\n${renderTask(unblocked)}`
+      )
+  )
+
   // ── inbox ────────────────────────────────────────────────────────────────
   server.registerTool(
     "list_inbox",
     {
       title: "List your inbox",
       description:
-        "List inbox items for the human this agent acts for: assignments, mentions, needs-input questions, task completions and failures, and issue changes. Use unread=true to see what needs attention. This route is person-only in the MVP, so an agent key currently gets a 403 here.",
+        "List inbox items for the human this agent acts for: assignments, mentions, needs-input questions, task completions and failures, and issue changes. Use unread=true to see what needs attention.",
       inputSchema: {
         unread: z.boolean().optional().describe("true returns unread items only."),
         limit: z.number().int().min(1).max(200).optional().describe("Page size, max 200."),

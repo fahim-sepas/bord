@@ -69,7 +69,9 @@ export function formatMe(me: Me, projectName?: string): string {
   const identity =
     actor.kind === "agent"
       ? `${actor.agentName} (agent, on behalf of ${actor.ownerUsername})`
-      : `${actor.username} (person)`
+      : actor.kind === "user"
+        ? `${actor.username} (person)`
+        : actor.displayName
   const scope = me.projectScope
     ? (projectName ?? me.projectScope)
     : "none (all projects)"
@@ -186,7 +188,7 @@ export function formatIssueDetail(
   } else if (sections.timeline.length === 0) {
     lines.push("  no entries")
   } else {
-    lines.push(indent(formatTimeline(sections.timeline), "  "))
+    lines.push(indent(formatTimeline(sections.timeline, name), "  "))
   }
 
   return lines.join("\n")
@@ -261,11 +263,23 @@ export function formatTask(task: Task): string {
 
 // ── timeline ───────────────────────────────────────────────────────────────
 
-export function formatTimeline(entries: TimelineEntry[]): string {
-  return entries.map((entry) => formatTimelineEntry(entry)).join("\n")
+/** Friendly names for change fields in the timeline. */
+const CHANGE_FIELD_LABELS: Record<string, string> = {
+  assigneeUserId: "assignee",
+  dueDate: "due",
 }
 
-export function formatTimelineEntry(entry: TimelineEntry): string {
+export function formatTimeline(
+  entries: TimelineEntry[],
+  name?: NameLookup
+): string {
+  return entries.map((entry) => formatTimelineEntry(entry, name)).join("\n")
+}
+
+export function formatTimelineEntry(
+  entry: TimelineEntry,
+  name?: NameLookup
+): string {
   const at = formatTimestamp(entry.at)
   switch (entry.kind) {
     case "comment": {
@@ -281,10 +295,15 @@ export function formatTimelineEntry(entry: TimelineEntry): string {
       const changes = entry.changes
         .map(
           (change) =>
-            `${change.field}: ${renderValue(change.from)} → ${renderValue(change.to)}`
+            `${changeFieldLabel(change.field)}: ${renderChangeValue(
+              change.field,
+              change.from,
+              name
+            )} → ${renderChangeValue(change.field, change.to, name)}`
         )
         .join(", ")
-      return `${at}  ${actorLabel(entry.actor)}  issue updated  ${changes}`
+      const note = entry.note ? `  (${entry.note})` : ""
+      return `${at}  ${actorLabel(entry.actor)}  issue updated  ${changes}${note}`
     }
     case "task_event": {
       const head = `${at}  ${actorLabel(entry.actor)}  task ${entry.taskId} → ${entry.state}`
@@ -292,6 +311,22 @@ export function formatTimelineEntry(entry: TimelineEntry): string {
       return text === "" ? head : `${head}\n  ${truncate(text, 300)}`
     }
   }
+}
+
+function changeFieldLabel(field: string): string {
+  return CHANGE_FIELD_LABELS[field] ?? field
+}
+
+/** User ids in a change become usernames; other values render as the Issue shape has them. */
+function renderChangeValue(
+  field: string,
+  value: unknown,
+  name?: NameLookup
+): string {
+  if (field === "assigneeUserId" && typeof value === "string" && name) {
+    return name(value)
+  }
+  return renderValue(value)
 }
 
 function renderValue(value: unknown): string {

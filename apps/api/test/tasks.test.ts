@@ -108,6 +108,23 @@ describe("task lifecycle", () => {
       expect.stringContaining("state: in_progress → in_review"),
     ])
 
+    // Regression: derived edits used to render as an "unknown" actor with no
+    // changes, because their thread message wasn't joined to its event.
+    const timeline = await api.as(ronin).timeline.get(issue.key)
+    const derivedEntries = timeline.items.filter((entry) => entry.kind === "issue_updated")
+    expect(derivedEntries).toMatchObject([
+      {
+        actor: { kind: "system", name: "bord", displayName: "bord" },
+        changes: [{ field: "state", from: "todo", to: "in_progress" }],
+        note: "a task was claimed",
+      },
+      {
+        actor: { kind: "system", name: "bord", displayName: "bord" },
+        changes: [{ field: "state", from: "in_progress", to: "in_review" }],
+        note: "all its tasks are completed",
+      },
+    ])
+
     const changed = await api.db
       .select()
       .from(eventLog)
@@ -176,6 +193,16 @@ describe("task lifecycle", () => {
     await person().tasks.complete(first.id, { epoch: c.epoch, token: c.token, result: "built" })
     expect((await person().tasks.get(second.id)).state).toBe("ready")
     expect((await person().tasks.list(issue.id, { state: ["completed"] })).items.map((t) => t.id)).toEqual([first.id])
+
+    // Board readied the dependent task itself: the timeline shows "bord",
+    // not an unknown actor.
+    const ready = (await person().timeline.get(issue.key)).items.find(
+      (entry) => entry.kind === "task_event" && entry.taskId === second.id && entry.state === "ready"
+    )
+    expect(ready).toMatchObject({
+      actor: { kind: "system", displayName: "bord" },
+      text: 'task is ready "deploy"',
+    })
   })
 
   it("fail records why", async () => {

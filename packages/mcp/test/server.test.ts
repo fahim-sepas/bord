@@ -143,6 +143,7 @@ const TOOL_NAMES = [
   "list_tasks",
   "release_task",
   "renew_task",
+  "unblock_task",
   "update_issue",
   "whoami",
 ]
@@ -255,6 +256,101 @@ describe("bord MCP server", () => {
     const text = textOf(result)
     expect(text).toContain("conflict")
     expect(text).toContain("lease already held")
+  })
+
+  it("reads the owner's inbox with an agent key", async () => {
+    const { fetch, calls } = router({
+      "/api/v1/inbox": () =>
+        json({
+          items: [
+            {
+              id: "01901234-5678-7000-8000-0000000000ff",
+              userId: USER.id,
+              kind: "needs_input",
+              issueId: ID,
+              issueKey: "API-12",
+              issueTitle: "Fix the thing",
+              actor: AGENT,
+              summary: "claude asks: which region?",
+              createdAt: NOW,
+              readAt: null,
+            },
+          ],
+          nextCursor: null,
+        }),
+    })
+    const { mcp } = await connect(fetch)
+
+    const result = await mcp.callTool({
+      name: "list_inbox",
+      arguments: { unread: true },
+    })
+
+    expect(calls[0]!.url.pathname).toBe("/api/v1/inbox")
+    expect(calls[0]!.url.searchParams.get("unread")).toBe("true")
+    expect(new Headers(calls[0]!.init.headers).get("authorization")).toBe(
+      "Bearer bord_ak_test"
+    )
+    expect(textOf(result)).toContain("needs_input API-12")
+    expect(textOf(result)).toContain("which region?")
+  })
+
+  it("unblocks a task with an answer", async () => {
+    const { fetch, calls } = router({
+      "/api/v1/tasks/202/unblock": () =>
+        json(task({ state: "ready", blocked: null })),
+    })
+    const { mcp } = await connect(fetch)
+
+    const result = await mcp.callTool({
+      name: "unblock_task",
+      arguments: { task: "202", answer: "eu-west-1 is fine." },
+    })
+
+    expect(calls[0]!.url.pathname).toBe("/api/v1/tasks/202/unblock")
+    expect(calls[0]!.init.method).toBe("POST")
+    expect(JSON.parse(String(calls[0]!.init.body))).toEqual({
+      answer: "eu-west-1 is fine.",
+    })
+    expect(textOf(result)).toContain("Unblocked task 202 [ready]")
+  })
+
+  it("renders timeline user ids as usernames and system writes as bord", async () => {
+    const { fetch } = router({
+      "/api/v1/issues/API-12/timeline": () =>
+        json({
+          items: [
+            {
+              kind: "issue_updated",
+              id: "1",
+              at: NOW,
+              actor: { kind: "system", name: "bord", displayName: "bord" },
+              changes: [
+                { field: "state", from: "todo", to: "in_progress" },
+                { field: "assigneeUserId", from: null, to: USER.id },
+              ],
+              note: "a task was claimed",
+            },
+          ],
+          nextCursor: null,
+        }),
+      "/api/v1/users": () => json({ items: [USER], nextCursor: null }),
+    })
+    const { mcp } = await connect(fetch)
+
+    const result = await mcp.callTool({
+      name: "get_timeline",
+      arguments: { issue: "API-12" },
+    })
+    const readable = (
+      result as { content: Array<{ text?: string }> }
+    ).content[0]?.text
+
+    expect(readable).toContain(
+      "issue updated by bord: state: todo → in_progress; assignee: none → ronin (a task was claimed)"
+    )
+    expect(readable).not.toContain("unknown")
+    expect(readable).not.toContain(USER.id)
   })
 
   it("says a 501 route is not implemented on this server yet", async () => {

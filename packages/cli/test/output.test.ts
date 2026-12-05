@@ -156,6 +156,40 @@ describe("tasks and timeline", () => {
     expect(text).toContain("claude via ronin  task 1843 → completed")
     expect(text).toContain("Done in abc123")
   })
+
+  it("shows bord as a system actor, resolves user ids and prints the note", () => {
+    const text = formatTimeline(
+      [
+        {
+          kind: "issue_updated",
+          id: "1",
+          at: "2026-12-05T12:00:00.000Z",
+          actor: { kind: "system", name: "bord", displayName: "bord" },
+          changes: [
+            { field: "state", from: "todo", to: "in_progress" },
+            { field: "assigneeUserId", from: null, to: USER_ID },
+          ],
+          note: "a task was claimed",
+        },
+        {
+          kind: "task_event",
+          id: "2",
+          at: "2026-12-05T12:01:00.000Z",
+          actor: { kind: "system", name: "bord", displayName: "bord" },
+          taskId: "1843",
+          state: "ready",
+          text: "task is ready",
+        },
+      ],
+      names
+    )
+    expect(text).toContain(
+      "bord  issue updated  state: todo → in_progress, assignee: none → ronin  (a task was claimed)"
+    )
+    expect(text).toContain("bord  task 1843 → ready")
+    expect(text).not.toContain("unknown")
+    expect(text).not.toContain(USER_ID)
+  })
 })
 
 describe("inbox", () => {

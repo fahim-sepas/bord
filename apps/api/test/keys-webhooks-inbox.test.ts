@@ -156,4 +156,20 @@ describe("inbox", () => {
     expect(await api.as(alice).inbox.markRead({ ids: [c!.id], read: false })).toEqual({ updated: 1 })
     expect((await api.as(alice).inbox.list({ unread: true })).items.map((i) => i.id)).toEqual([c!.id])
   })
+
+  it("lets an agent read and mark its owner's inbox", async () => {
+    const key = await api.agentKey(alice, "inbox-bot")
+    const agent = api.asAgent(key)
+    const issue = await api.as(ronin).issues.create({ project: "KEYS", title: "Agent inbox" })
+    const [item] = await api.db
+      .insert(inboxItems)
+      .values({ userId: alice.id, kind: "needs_input", issueId: issue.id, summary: "A task asks: ok?" })
+      .returning()
+
+    const list = await agent.inbox.list({ unread: true })
+    expect(list.items.map((i) => i.id)).toContain(item!.id)
+    expect(await agent.inbox.markRead({ ids: [item!.id] })).toEqual({ updated: 1 })
+    const [row] = await api.db.select().from(inboxItems).where(eq(inboxItems.id, item!.id))
+    expect(row!.readAt).not.toBeNull()
+  })
 })

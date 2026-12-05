@@ -1,5 +1,6 @@
 import {
   type ActorRef,
+  BORD_SYSTEM_ACTOR,
   type FieldChange,
   type ParsedQuery,
   TASK_ISSUE_LABEL,
@@ -67,13 +68,19 @@ export async function getTimeline(
         .from(eventLog)
         .where(and(eq(eventLog.issueId, issue.id), inArray(eventLog.messageId, eventMessages)))
     : []
-  const changesOf = new Map(diffs.map((d) => [d.messageId!, toFieldChanges(d.data)]))
+  const changeOf = new Map(diffs.map((d) => [d.messageId!, toFieldChanges(d.data)]))
+  const noteOf = new Map(diffs.map((d) => [d.messageId!, toNote(d.data)]))
 
   const actors = await resolveBoardActors(deps.db, [
     ...actorIdsOf(messages),
     ...taskEvents.flatMap((e) => (eventActor(e) ? [eventActor(e)!] : [])),
   ])
-  const who = (id: string | null | undefined): ActorRef | null => (id ? (actors.get(id) ?? null) : null)
+  // Board's own code (`board:client`, `board:watch:*`) and events with no
+  // author are bord's writes, not an unknown person.
+  const who = (id: string | null | undefined): ActorRef | null => {
+    if (!id || id.startsWith("board:")) return BORD_SYSTEM_ACTOR
+    return actors.get(id) ?? null
+  }
 
   const entries: (TimelineEntry & { order: number })[] = []
   for (const message of messages) {
@@ -87,7 +94,8 @@ export async function getTimeline(
         id: message.id,
         at: message.createdAt,
         actor: who(message.by.actor),
-        changes: changesOf.get(message.id) ?? [],
+        changes: changeOf.get(message.id) ?? [],
+        note: noteOf.get(message.id) ?? null,
         order,
       })
     } else if (isComment(message)) {
@@ -157,6 +165,11 @@ function firstLine(text: string) {
 function toFieldChanges(data: unknown): FieldChange[] {
   const changes = (data as { changes?: Record<string, { from: unknown; to: unknown }> } | null)?.changes ?? {}
   return Object.entries(changes).map(([field, { from, to }]) => ({ field, from, to }))
+}
+
+function toNote(data: unknown): string | null {
+  const note = (data as { note?: unknown } | null)?.note
+  return typeof note === "string" && note.trim() !== "" ? note : null
 }
 
 function encodeCursor(offset: number) {

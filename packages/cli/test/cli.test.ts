@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest"
 import { runCli } from "../src/main.ts"
 import {
   ALICE_ID,
+  AT,
   LATER,
   alice,
   inboxItem,
@@ -222,6 +223,51 @@ describe("issues show", () => {
   })
 })
 
+describe("issues timeline", () => {
+  it("prints the timeline only, with system actors and resolved user ids", async () => {
+    const result = await run(
+      (call) => {
+        if (call.path === "/api/v1/issues/API-12/timeline") {
+          return json(
+            page([
+              {
+                kind: "issue_updated",
+                id: "1",
+                at: AT,
+                actor: { kind: "system", name: "bord", displayName: "bord" },
+                changes: [
+                  { field: "state", from: "todo", to: "in_progress" },
+                  { field: "assigneeUserId", from: null, to: ALICE_ID },
+                ],
+                note: "a task was claimed",
+              },
+            ])
+          )
+        }
+        if (call.path === "/api/v1/users") return json(page([ronin, alice]))
+        return apiError(404, "not_found", call.path)
+      },
+      ["issues", "timeline", "API-12"]
+    )
+
+    expect(result.code).toBe(0)
+    expect(result.stdout).toContain("bord  issue updated")
+    expect(result.stdout).toContain("assignee: none → alice")
+    expect(result.stdout).toContain("(a task was claimed)")
+    expect(result.stdout).not.toContain("unknown")
+    expect(result.stdout).not.toContain(ALICE_ID)
+  })
+
+  it("prints the raw page with --json", async () => {
+    const result = await run(
+      () => json(page([], null)),
+      ["issues", "timeline", "API-12", "--json"]
+    )
+    expect(result.code).toBe(0)
+    expect(JSON.parse(result.stdout)).toEqual({ items: [], nextCursor: null })
+  })
+})
+
 describe("issues create and update", () => {
   it("reads a description from stdin", async () => {
     const result = await run(
@@ -370,6 +416,16 @@ describe("tasks", () => {
     expect(result.stderr).toBe(
       "not_implemented: not implemented on this server yet"
     )
+  })
+
+  it("unblocks with --answer", async () => {
+    const result = await run(
+      () => json(task("1843", { state: "ready" })),
+      ["tasks", "unblock", "1843", "--answer", "Land it on main."]
+    )
+    expect(result.code).toBe(0)
+    expect(result.stdout).toContain("Unblocked task 1843 (ready)")
+    expect(result.calls[0]?.body).toEqual({ answer: "Land it on main." })
   })
 })
 
