@@ -131,6 +131,19 @@ importers:
         specifier: ^4.23.15
         version: 4.23.15
 
+  packages/cli:
+    dependencies:
+      '@bord/contracts':
+        specifier: workspace:*
+        version: link:../contracts
+      '@bord/sdk':
+        specifier: workspace:*
+        version: link:../sdk
+    devDependencies:
+      tsx:
+        specifier: ^4.23.15
+        version: 4.23.15
+
   packages/contracts:
     dependencies:
       zod:
