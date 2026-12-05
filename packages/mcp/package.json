@@ -1,0 +1,27 @@
+{
+  "name": "@bord/mcp",
+  "version": "0.0.1",
+  "private": true,
+  "type": "module",
+  "description": "Stdio MCP server exposing bord issues and tasks to AI agents",
+  "bin": {
+    "bord-mcp": "./bin/bord-mcp.mjs"
+  },
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "start": "tsx src/bin.ts",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@bord/contracts": "workspace:*",
+    "@bord/sdk": "workspace:*",
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "tsx": "^4.23.15"
+  }
+}
