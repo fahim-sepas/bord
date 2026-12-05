@@ -18,6 +18,7 @@ import { Role, Username } from "@bord/contracts"
 import { accounts, createDb, sessions, users } from "@bord/db"
 import { hashPassword } from "better-auth/crypto"
 import { eq } from "drizzle-orm"
+import { z } from "zod"
 import { loadConfig } from "./config.ts"
 
 const USAGE = 'usage: pnpm user <username> [--name "Full Name"] [--email e] [--role admin|member] [--password-stdin]'
@@ -42,6 +43,7 @@ if (!username || positionals.length > 1) fail("give exactly one username")
 if (!Username.safeParse(username).success) fail(`invalid username "${username}": lowercase letters, digits, _ and -`)
 const role = values.role === undefined ? undefined : Role.safeParse(values.role).data
 if (values.role !== undefined && !role) fail(`--role must be admin or member`)
+if (values.email !== undefined && !z.email().safeParse(values.email).success) fail(`invalid --email "${values.email}"`)
 
 const password = values["password-stdin"] ? (await text(process.stdin)).replace(/\r?\n$/, "") : randomBytes(12).toString("base64url")
 if (password.length < 8) fail("the password needs at least 8 characters")

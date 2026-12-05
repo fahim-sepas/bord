@@ -25,7 +25,9 @@ export function safeNext(raw: string | null | undefined) {
   try {
     const base = "http://bord.invalid"
     const url = new URL(raw, base)
-    return url.origin === base ? `${url.pathname}${url.search}${url.hash}` : "/"
+    // Dot segments can normalize to `//host` (`/.//evil.com`): refuse those too.
+    if (url.origin !== base || url.pathname.startsWith("//")) return "/"
+    return `${url.pathname}${url.search}${url.hash}`
   } catch {
     return "/"
   }
