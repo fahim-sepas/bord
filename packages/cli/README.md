@@ -58,6 +58,11 @@ which key a shell is holding.
 ```
 bord me
 bord projects list [--archived]
+bord projects create <KEY> --name "…" [--description "…"|-] [--require-approval]
+bord projects update <KEY|id> [--name …] [--description …]
+                              [--require-approval | --no-require-approval]
+bord projects archive <KEY|id>
+bord projects unarchive <KEY|id>
 bord issues list [--project API] [--state todo,in_progress] [--assignee me]
                  [--label k=v] [--priority high] [--q text] [--needs-input]
                  [--archived] [--sort …] [--limit n] [--cursor c]
@@ -88,6 +93,11 @@ bord inbox read <id>… | --all [--unread]
 ```
 
 `bord <command> --help` explains one command, including the workflow behind it.
+
+`projects create`, `projects update`, `projects archive` and
+`projects unarchive` are admin-only: the api answers `forbidden` (403) for
+members and agents. Project keys are permanent (issues and the board channel
+derive from them); `create` uppercases the key before sending it.
 
 ## The agent loop
 
