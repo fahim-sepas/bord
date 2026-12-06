@@ -36,6 +36,7 @@ export class MockAuthProvider implements AuthProvider {
   async #person(idOrUsername: string, source: string): Promise<Actor> {
     const user = await findUser(this.#db, idOrUsername)
     if (!user) throw new ApiError("unauthorized", `${source} names no user: ${idOrUsername}`)
+    if (user.deactivatedAt) throw new ApiError("unauthorized", "this account is deactivated")
     return { kind: "user", user }
   }
 }
