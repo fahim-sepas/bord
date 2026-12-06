@@ -171,6 +171,16 @@ describe("projects update", () => {
     expect(result.calls).toHaveLength(0)
   })
 
+  it("refuses a blank --name on update", async () => {
+    const result = await run(
+      () => json(project()),
+      ["projects", "update", "API", "--name", "  "]
+    )
+    expect(result.code).toBe(2)
+    expect(result.stderr).toContain("--name can't be empty")
+    expect(result.calls).toHaveLength(0)
+  })
+
   it("toggles the approval gate both ways", async () => {
     const on = await run(
       () => json(project({ requireAgentTaskApproval: true })),

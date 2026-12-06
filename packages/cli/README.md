@@ -58,7 +58,7 @@ which key a shell is holding.
 ```
 bord me
 bord projects list [--archived]
-bord projects create <KEY> --name "…" [--description "…"|-] [--require-approval]
+bord projects create <KEY> --name "…" [--description -|text] [--require-approval]
 bord projects update <KEY|id> [--name …] [--description …]
                               [--require-approval | --no-require-approval]
 bord projects archive <KEY|id>

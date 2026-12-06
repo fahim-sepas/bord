@@ -198,7 +198,10 @@ export const projectCommands: Command[] = [
       const patch: UpdateProject = {}
 
       const name = argString(args, "name")
-      if (name !== undefined) patch.name = name
+      if (name !== undefined) {
+        if (!name.trim()) throw new UsageError("--name can't be empty")
+        patch.name = name
+      }
       const description = await textOrStdin(ctx, argString(args, "description"))
       if (description !== undefined) patch.description = description
 
