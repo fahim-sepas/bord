@@ -76,6 +76,8 @@ export const users = bord.table("users", {
   avatarUrl: text("avatar_url"),
   /** Subject from an external identity provider (LDAP DN/uid), once one lands. */
   externalId: text("external_id").unique(),
+  /** Set by an admin: no sign-in, agent keys refused. Null while active. */
+  deactivatedAt: timestamp("deactivated_at", { withTimezone: true }),
   createdAt: createdAt(),
   updatedAt: updatedAt(),
 })

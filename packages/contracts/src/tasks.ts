@@ -2,7 +2,8 @@ import { z } from "zod"
 import { ActorRef } from "./actors.ts"
 import { Comment } from "./comments.ts"
 import { BoardMessageId, Id, PageQuery, queryList, Timestamp } from "./common.ts"
-import { Label } from "./issues.ts"
+import { IssueKey, Label } from "./issues.ts"
+import { ProjectKey, ProjectRef } from "./projects.ts"
 
 /**
  * Tasks live in board, not in our tables: a task is a board thread in the
@@ -179,6 +180,26 @@ export const TaskWait = z.object({
   comments: z.array(Comment),
 })
 export type TaskWait = z.infer<typeof TaskWait>
+
+/** `GET /api/v1/approvals`: tasks held by the approval gate, across projects. */
+export const ApprovalListQuery = PageQuery.extend({
+  /** Only this project (id or key). Default: every live project. */
+  project: ProjectRef.optional(),
+})
+export type ApprovalListQuery = z.input<typeof ApprovalListQuery>
+
+/** A task held by the approval gate, with enough of its issue to show it in a list. */
+export const PendingApproval = z.object({
+  task: Task,
+  issue: z.object({
+    id: Id,
+    key: IssueKey,
+    title: z.string(),
+    projectId: Id,
+    projectKey: ProjectKey,
+  }),
+})
+export type PendingApproval = z.infer<typeof PendingApproval>
 
 /** Path params for task routes. */
 export const TaskRef = z.string().min(1)

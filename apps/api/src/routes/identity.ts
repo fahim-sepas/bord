@@ -18,6 +18,7 @@ export function toUser(row: UserRow): User {
     email: row.email,
     role: row.role,
     avatarUrl: row.avatarUrl,
+    deactivatedAt: row.deactivatedAt?.toISOString() ?? null,
     createdAt: row.createdAt.toISOString(),
   }
 }

@@ -22,6 +22,7 @@ export const ronin: User = {
   email: "ronin@bord.local",
   role: "admin",
   avatarUrl: null,
+  deactivatedAt: null,
   createdAt: AT,
 }
 
@@ -32,6 +33,7 @@ export const alice: User = {
   email: "alice@bord.local",
   role: "member",
   avatarUrl: null,
+  deactivatedAt: null,
   createdAt: AT,
 }
 

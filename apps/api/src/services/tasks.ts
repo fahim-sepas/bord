@@ -205,7 +205,7 @@ export async function taskCountsForIssues(
   const byChannel = new Map<string, { id: string; counts: TaskCounts }[]>()
   for (const issue of issues) {
     const group = byChannel.get(issue.channel) ?? []
-    group.push({ id: issue.id, counts: { total: 0, completed: 0, blocked: 0 } })
+    group.push({ id: issue.id, counts: { total: 0, completed: 0, blocked: 0, awaitingApproval: 0 } })
     byChannel.set(issue.channel, group)
   }
 
@@ -229,7 +229,10 @@ export async function taskCountsForIssues(
         if (state === "canceled") continue
         counters.total++
         if (state === "completed") counters.completed++
-        else if (state === "blocked") counters.blocked++
+        else if (state === "blocked") {
+          counters.blocked++
+          if (message.task!.blocked?.kind === TASK_APPROVAL_KIND) counters.awaitingApproval++
+        }
       }
       for (const { id, counts: value } of group) counts.set(id, value)
     } catch (error) {
