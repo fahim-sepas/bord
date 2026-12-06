@@ -51,21 +51,25 @@ import { useCreateSavedView, useIssues, useKnownLabels, useProjects, useUsers } 
 
 type Layout = "list" | "board"
 
-/** The layout last picked on a project page, kept per browser so every project opens in it. */
-const LAYOUT_KEY = "bord.projectLayout"
+/**
+ * The layout last picked on each project's page, kept per browser: a project
+ * opens in the layout it was left in, and other projects keep their own.
+ */
+const layoutKey = (projectId: string) => `bord.projectLayout.${projectId}`
 
-function storedLayout(): Layout | null {
+function storedLayout(projectId: string): Layout | null {
   try {
-    const value = window.localStorage.getItem(LAYOUT_KEY)
+    const value = window.localStorage.getItem(layoutKey(projectId))
     return value === "board" || value === "list" ? value : null
   } catch {
     return null
   }
 }
 
-function storeLayout(layout: Layout) {
+function storeLayout(projectId: string, layout: Layout) {
   try {
-    window.localStorage.setItem(LAYOUT_KEY, layout)
+    window.localStorage.setItem(layoutKey(projectId), layout)
+    window.localStorage.removeItem("bord.projectLayout") // the old one-for-every-project choice
   } catch {
     // Storage off (private window): the choice lasts for this page only.
   }
@@ -116,9 +120,11 @@ export function IssuesView({
   const touched = params.has("f")
   const userFilter = touched || !initial ? filterFromSearchParams(params) : initial
   // On a project page: the URL (a shared link) wins, then `initialLayout` if given, then the
-  // layout last picked in this browser. IssuesView renders only in the browser (behind its
+  // layout last picked for this project in this browser. IssuesView renders only in the browser (behind its
   // project query), so storage is readable here.
-  const [preferred, setPreferred] = React.useState<Layout | null>(() => (project ? storedLayout() : null))
+  const [preferred, setPreferred] = React.useState<Layout | null>(() =>
+    project ? storedLayout(project.id) : null
+  )
   const layout: Layout =
     project && (params.get("layout") ?? initialLayout ?? preferred) === "board" ? "board" : "list"
   const filter = mergeFilters(base, userFilter)
@@ -185,7 +191,7 @@ export function IssuesView({
                   const next = value[0] as Layout | undefined
                   if (!next || next === layout) return
                   setPreferred(next)
-                  storeLayout(next)
+                  storeLayout(project.id, next)
                   setFilter(userFilter, next)
                 }}
                 variant="outline"
