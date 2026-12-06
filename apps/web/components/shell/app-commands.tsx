@@ -7,6 +7,7 @@ export type NewIssueDefaults = Partial<Omit<CreateIssue, "title">>
 
 type AppCommands = {
   openNewIssue: (defaults?: NewIssueDefaults) => void
+  openNewProject: () => void
   openPalette: () => void
 }
 

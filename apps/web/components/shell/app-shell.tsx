@@ -7,6 +7,7 @@ import * as React from "react"
 
 import { NewIssueDialog } from "@/components/issues/new-issue-dialog"
 import { LiveUpdates, useLiveStatus } from "@/components/live-updates"
+import { NewProjectDialog } from "@/components/projects/new-project-dialog"
 import {
   AppCommandsProvider,
   CurrentProjectProvider,
@@ -94,10 +95,12 @@ function Shell({ children }: { children: React.ReactNode }) {
   const [newIssue, setNewIssue] = React.useState<{ open: boolean; defaults?: NewIssueDefaults }>({
     open: false,
   })
+  const [newProjectOpen, setNewProjectOpen] = React.useState(false)
 
   const commands = React.useMemo(
     () => ({
       openNewIssue: (defaults?: NewIssueDefaults) => setNewIssue({ open: true, defaults }),
+      openNewProject: () => setNewProjectOpen(true),
       openPalette: () => setPaletteOpen(true),
     }),
     []
@@ -140,6 +143,7 @@ function Shell({ children }: { children: React.ReactNode }) {
         defaults={newIssue.defaults}
         onOpenChange={(open) => setNewIssue((s) => ({ ...s, open }))}
       />
+      <NewProjectDialog open={newProjectOpen} onOpenChange={setNewProjectOpen} />
     </AppCommandsProvider>
   )
 }
