@@ -13,7 +13,7 @@ import { UserAvatar } from "@/components/common/actor"
 import { LabelChip } from "@/components/common/label-chip"
 import { PriorityIcon } from "@/components/common/priority-icon"
 import { StateIcon } from "@/components/common/state-icon"
-import { DueChip, EstimateChip, NeedsInputBadge, TaskProgress, useIssueEditor } from "@/components/issues/issue-row"
+import { AwaitingApprovalBadge, DueChip, EstimateChip, NeedsInputBadge, TaskProgress, useIssueEditor } from "@/components/issues/issue-row"
 import { useAppCommands } from "@/components/shell/app-commands"
 import { Button } from "@/components/ui/button"
 import { kanban } from "@/lib/kanban"
@@ -147,6 +147,9 @@ function KanbanCard({ issue, users }: { issue: Issue; users: User[] }) {
       {issue.needsInput || issue.labels.length || issue.estimate || issue.dueDate || issue.taskCounts?.total ? (
         <div className="flex flex-wrap items-center gap-1">
           {issue.needsInput ? <NeedsInputBadge /> : null}
+          {issue.taskCounts?.awaitingApproval ? (
+            <AwaitingApprovalBadge count={issue.taskCounts.awaitingApproval} />
+          ) : null}
           {issue.estimate ? <EstimateChip estimate={issue.estimate} /> : null}
           <TaskProgress counts={issue.taskCounts} />
           <DueChip issue={issue} />

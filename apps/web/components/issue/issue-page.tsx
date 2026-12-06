@@ -29,7 +29,7 @@ import {
 } from "@/components/issue/pickers"
 import { Relations } from "@/components/issue/relations"
 import { TasksPanel } from "@/components/issue/tasks-panel"
-import { NeedsInputBadge } from "@/components/issues/issue-row"
+import { AwaitingApprovalBadge, NeedsInputBadge } from "@/components/issues/issue-row"
 import { useAnnounceProject } from "@/components/shell/app-commands"
 import { Button } from "@/components/ui/button"
 import {
@@ -128,6 +128,12 @@ function IssueHeader({ issue }: { issue: Issue }) {
         {issue.key}
       </span>
       {issue.needsInput ? <NeedsInputBadge className="ml-1" /> : null}
+      {issue.taskCounts?.awaitingApproval ? (
+        <AwaitingApprovalBadge
+          count={issue.taskCounts.awaitingApproval}
+          className="ml-1"
+        />
+      ) : null}
       <DropdownMenu>
         <DropdownMenuTrigger
           render={<Button variant="ghost" size="icon-sm" className="ml-auto" aria-label="Issue actions" />}

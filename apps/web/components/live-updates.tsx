@@ -37,6 +37,7 @@ function apply(client: QueryClient, event: BordEvent) {
       invalidate(["timeline"])
       invalidate(["issue"])
       invalidate(keys.issuesAll)
+      invalidate(keys.approvals)
       break
     case "inbox.changed":
       invalidate(keys.inboxAll)
