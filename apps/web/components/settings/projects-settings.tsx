@@ -416,7 +416,7 @@ function ProjectRow({
             >
               <DotsThreeIcon />
             </DropdownMenuTrigger>
-            <DropdownMenuContent align="end">
+            <DropdownMenuContent>
               <DropdownMenuItem onSelect={onEdit}>
                 <PencilSimpleIcon />
                 Edit name and description

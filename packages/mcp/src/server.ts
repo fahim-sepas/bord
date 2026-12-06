@@ -66,6 +66,7 @@ const ISSUE_SORTS = [
   "created_asc",
   "priority",
   "due_date",
+  "manual",
 ] as const
 
 /** Accept one value or a list, and always hand the SDK a list. */

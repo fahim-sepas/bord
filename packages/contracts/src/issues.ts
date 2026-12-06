@@ -94,6 +94,11 @@ export const Issue = z.object({
   /** Root message of the issue's thread on board. The thread is the issue's timeline. */
   boardThreadId: BoardMessageId.nullable(),
   /**
+   * Manual order within the project: the Kanban board sorts each column by it.
+   * Opaque and unique per project; compare bytewise (`a < b`), not with `localeCompare`.
+   */
+  rank: z.string(),
+  /**
    * Progress over the issue's tasks, for list rows and cards without a task
    * fetch. Null when board is unavailable; absent on writes that don't read
    * board yet. Canceled tasks don't count toward `total`.
@@ -112,6 +117,8 @@ export const IssueSort = z.enum([
   "created_asc",
   "priority",
   "due_date",
+  /** The board's manual order (`rank`). */
+  "manual",
 ])
 export type IssueSort = z.infer<typeof IssueSort>
 
@@ -163,6 +170,23 @@ export const UpdateIssue = z
   })
   .partial()
 export type UpdateIssue = z.infer<typeof UpdateIssue>
+
+/**
+ * Puts an issue in a column of the board, at a position: right after `after`,
+ * else right before `before` (ids or keys of issues in the same project; send
+ * both, the server goes by `after`). Neither keeps its place. `state` moves it
+ * to that column, with the same rules and thread post as an edit.
+ */
+export const MoveIssue = z
+  .object({
+    state: IssueState.optional(),
+    after: z.string().min(1).nullable().optional(),
+    before: z.string().min(1).nullable().optional(),
+  })
+  .refine((m) => m.state !== undefined || m.after != null || m.before != null, {
+    message: "give a state, or a neighbour to place it after or before",
+  })
+export type MoveIssue = z.input<typeof MoveIssue>
 
 export const ArchiveIssue = z.object({
   /** false restores an archived issue. */

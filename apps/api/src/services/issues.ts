@@ -16,13 +16,19 @@ import {
   asc,
   desc,
   eq,
+  gt,
   inArray,
   isNotNull,
   isNull,
+  lt,
+  max,
+  min,
+  ne,
   or,
   type SQL,
   sql,
 } from "drizzle-orm"
+import { generateKeyBetween } from "fractional-indexing"
 import type { Actor } from "../auth/types.ts"
 import { actorUser, isAdmin } from "../auth/types.ts"
 import type { BoardService } from "../board/index.ts"
@@ -84,6 +90,7 @@ export function toIssue(
     estimate: issue.estimate as Estimate | null,
     needsInput: issue.needsInput,
     boardThreadId: issue.boardThreadId,
+    rank: issue.rank,
     taskCounts,
     createdBy: actorRef(
       creator,
@@ -173,6 +180,7 @@ export async function listIssues(
     created_asc: [asc(issues.createdAt), asc(issues.id)],
     priority: [asc(PRIORITY_ORDER), desc(issues.updatedAt), desc(issues.id)],
     due_date: [sql`${issues.dueDate} asc nulls last`, desc(issues.id)],
+    manual: [asc(issues.rank), asc(issues.id)],
   }[query.sort ?? "updated_desc"]
 
   const limit = query.limit ?? 50
@@ -222,6 +230,12 @@ export async function createIssue(
       .where(eq(projects.id, project.id))
       .returning({ number: projects.issueSeq })
     const number = seq!.number
+    // New issues go on top of the board's columns. The seq update above locks
+    // the project row, so creates in a project don't race for the same key.
+    const [top] = await tx
+      .select({ rank: min(issues.rank) })
+      .from(issues)
+      .where(eq(issues.projectId, project.id))
     const [row] = await tx
       .insert(issues)
       .values({
@@ -235,6 +249,7 @@ export async function createIssue(
         labels: [...new Set(input.labels)],
         dueDate: input.dueDate,
         estimate: input.estimate,
+        rank: generateKeyBetween(null, top?.rank ?? null),
         createdByUserId: who.userId,
         createdByAgentKeyId: who.agentKeyId,
         createdByAgentName: who.agentName,
@@ -300,6 +315,75 @@ export async function updateIssue(
     await tx.update(issues).set(set).where(eq(issues.id, current.id))
     await postIssueEvent(deps, tx, actor, found, "issue.updated", changes)
   })
+  return getIssue(deps, actor, found.issue.id)
+}
+
+/**
+ * Places an issue on the board: right after `after` (else right before
+ * `before`), in `state`'s column. Ranks are one sequence per project and
+ * unique, so the issue's new rank goes between `after`'s and the next rank in
+ * the whole project, not the next card the client saw: issues in other
+ * columns, or hidden by a filter, sit between a column's cards. Only this row
+ * changes. A state change is an ordinary edit (posted to the thread, with
+ * `issue.updated`), made after the rank so anything that refetches on that
+ * event sees both. A reorder alone isn't posted or logged: it's the board's
+ * layout, not the issue's history.
+ */
+export async function moveIssue(
+  deps: { db: Db; board: BoardService },
+  actor: Actor,
+  ref: string,
+  input: ParsedBody<"moveIssue">
+): Promise<Issue> {
+  const found = await findIssue(deps.db, actor, ref)
+  const neighbour = async (other: string | null | undefined) => {
+    if (other == null) return null
+    const n = await findIssue(deps.db, actor, other).catch((error: unknown) => {
+      if (error instanceof ApiError && error.code === "not_found") return null
+      throw error
+    })
+    if (!n || n.issue.projectId !== found.issue.projectId) throw badRequest(`${other} isn't an issue in ${found.projectKey}`)
+    if (n.issue.id === found.issue.id) throw badRequest(`can't place ${found.key} next to itself`)
+    return n.issue.id
+  }
+  const afterId = await neighbour(input.after)
+  const beforeId = await neighbour(input.before)
+  if (found.issue.archivedAt) throw new ApiError("conflict", `${found.key} is archived: restore it before moving it`)
+  if (actor.kind === "agent" && input.state && (CLOSED_STATES as readonly string[]).includes(input.state)) {
+    throw forbidden(`agents can't move an issue to ${input.state}: ask a person`)
+  }
+
+  if (afterId !== null || beforeId !== null) {
+    await deps.db.transaction(async (tx) => {
+      // One move (or create) at a time per project: each reads the ranks the last one wrote.
+      await tx.select({ id: projects.id }).from(projects).where(eq(projects.id, found.issue.projectId)).for("update")
+      const rankOf = async (id: string) => {
+        const [row] = await tx.select({ rank: issues.rank }).from(issues).where(eq(issues.id, id))
+        return row!.rank
+      }
+      const others = and(eq(issues.projectId, found.issue.projectId), ne(issues.id, found.issue.id))
+      // Compared under the column's COLLATE "C": the same order as JS `<`, which generateKeyBetween uses.
+      let a: string | null
+      let b: string | null
+      if (afterId !== null) {
+        a = await rankOf(afterId)
+        const [next] = await tx.select({ rank: min(issues.rank) }).from(issues).where(and(others, gt(issues.rank, a)))
+        b = next?.rank ?? null
+      } else {
+        b = await rankOf(beforeId!)
+        const [prev] = await tx.select({ rank: max(issues.rank) }).from(issues).where(and(others, lt(issues.rank, b)))
+        a = prev?.rank ?? null
+      }
+      // `updatedAt` stays: a reorder isn't an edit, so it shouldn't float the issue in "recently updated".
+      await tx
+        .update(issues)
+        .set({ rank: generateKeyBetween(a, b), updatedAt: sql`${issues.updatedAt}` })
+        .where(eq(issues.id, found.issue.id))
+    })
+  }
+  if (input.state !== undefined && input.state !== found.issue.state) {
+    return updateIssue(deps, actor, found.issue.id, { state: input.state })
+  }
   return getIssue(deps, actor, found.issue.id)
 }
 

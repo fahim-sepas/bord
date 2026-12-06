@@ -195,6 +195,12 @@ export const issues = bord.table(
     estimate: smallint("estimate"),
     /** Derived by the worker from the issue's tasks (a task blocked on a question). */
     needsInput: boolean("needs_input").notNull().default(false),
+    /**
+     * Manual order within the project (the Kanban board's order in each
+     * column): a fractional index key, so a move rewrites one row. Compared
+     * bytewise: the column is `COLLATE "C"` (migration 0005).
+     */
+    rank: text("rank").notNull(),
     /** Root of the issue's thread on board. Set in the same transaction that creates the issue. */
     boardThreadId: text("board_thread_id").unique(),
     /** The human accountable: the caller, or the owner of the caller's agent key. */
@@ -216,6 +222,7 @@ export const issues = bord.table(
   (t) => [
     uniqueIndex("issues_project_number").on(t.projectId, t.number),
     index("issues_project_state").on(t.projectId, t.state),
+    uniqueIndex("issues_project_rank").on(t.projectId, t.rank),
     index("issues_assignee").on(t.assigneeUserId),
     index("issues_updated").on(t.updatedAt),
     index("issues_labels").using("gin", t.labels),

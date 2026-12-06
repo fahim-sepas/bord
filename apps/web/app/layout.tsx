@@ -29,7 +29,8 @@ export default function RootLayout({
       suppressHydrationWarning
       className={cn("antialiased", fontMono.variable, "font-sans", geist.variable)}
     >
-      <body>
+      {/* Extensions (ColorZilla, Grammarly, …) add attributes to <body> before React loads. */}
+      <body suppressHydrationWarning>
         <ThemeProvider>
           <Providers>{children}</Providers>
         </ThemeProvider>

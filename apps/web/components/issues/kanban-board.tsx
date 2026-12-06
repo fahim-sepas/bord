@@ -13,11 +13,14 @@ import { UserAvatar } from "@/components/common/actor"
 import { LabelChip } from "@/components/common/label-chip"
 import { PriorityIcon } from "@/components/common/priority-icon"
 import { StateIcon } from "@/components/common/state-icon"
-import { AwaitingApprovalBadge, DueChip, EstimateChip, NeedsInputBadge, TaskProgress, useIssueEditor } from "@/components/issues/issue-row"
+import { AwaitingApprovalBadge, DueChip, EstimateChip, NeedsInputBadge, TaskProgress } from "@/components/issues/issue-row"
 import { useAppCommands } from "@/components/shell/app-commands"
 import { Button } from "@/components/ui/button"
+import { toast } from "@/components/ui/toast"
+import { errorMessage } from "@/lib/api"
 import { kanban } from "@/lib/kanban"
 import { ISSUE_STATES, STATE_LABEL } from "@/lib/meta"
+import { compareRank, useMoveIssue } from "@/lib/queries"
 
 const {
   Root: Board,
@@ -26,9 +29,9 @@ const {
 } = createParts(kanban, { root: "div", list: "ul", item: "li" })
 
 /**
- * Columns are the six fixed states. Dropping a card in another column sets the
- * issue's state; order inside a column follows the list's sort, so a drop
- * within the same column changes nothing.
+ * Columns are the six fixed states; each column is in the project's manual
+ * order (`rank`). Dropping a card puts it between its new neighbours, and in
+ * another column also sets the issue's state.
  */
 export function KanbanBoard({
   issues,
@@ -40,13 +43,13 @@ export function KanbanBoard({
   projectId?: string
 }) {
   const router = useRouter()
-  const edit = useIssueEditor()
+  const move = useMoveIssue()
   const { openNewIssue } = useAppCommands()
   const byKey = React.useMemo(() => new Map(issues.map((i) => [i.key, i])), [issues])
   const lists = React.useMemo(() => {
     const result: TransferLists = {}
     for (const state of ISSUE_STATES) result[state] = []
-    for (const issue of issues) result[issue.state]?.push(issue.key)
+    for (const issue of [...issues].sort(compareRank)) result[issue.state]?.push(issue.key)
     return result
   }, [issues])
 
@@ -60,10 +63,27 @@ export function KanbanBoard({
       }}
       listLabel={(list) => STATE_LABEL[list as IssueState] ?? list}
       onOpen={(key) => router.push(`/issues/${key}`)}
-      onListsChange={(_next, details) => {
-        if (details.from === details.to) return
+      onListsChange={(next, details) => {
         const issue = byKey.get(details.key)
-        if (issue) edit(issue, { state: details.to as IssueState })
+        const column = next[details.to] ?? []
+        const at = column.indexOf(details.key)
+        if (!issue || at === -1) return
+        const after = column[at - 1]
+        const before = column[at + 1]
+        const was = lists[details.from] ?? []
+        const wasAt = was.indexOf(details.key)
+        // Dropped back where it was: nothing to do.
+        if (details.from === details.to && was[wasAt - 1] === after && was[wasAt + 1] === before) return
+        move.mutate(
+          {
+            issue,
+            state: details.to as IssueState,
+            after: (after && byKey.get(after)) || null,
+            before: (before && byKey.get(before)) || null,
+            known: issues,
+          },
+          { onError: (error) => toast.error(`Couldn't move ${issue.key}`, { description: errorMessage(error) }) }
+        )
       }}
       className="flex h-full min-h-0 gap-3 overflow-x-auto p-3 md:p-4"
     >
@@ -165,8 +185,8 @@ function KanbanCard({ issue, users }: { issue: Issue; users: User[] }) {
 export function KanbanHelp() {
   return (
     <p id="kanban-help" className="sr-only">
-      Space picks the card up, arrow keys move it between columns, Space drops it, Escape cancels. O
-      opens the issue.
+      Space picks the card up, Up and Down move it within its column, Left and Right move it between
+      columns, Space drops it, Escape cancels. O opens the issue.
     </p>
   )
 }

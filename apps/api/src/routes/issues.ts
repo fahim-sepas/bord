@@ -1,5 +1,5 @@
 import type { Handlers } from "../http/router.ts"
-import { archiveIssue, createIssue, deleteIssue, getIssue, listIssues, updateIssue } from "../services/issues.ts"
+import { archiveIssue, createIssue, deleteIssue, getIssue, listIssues, moveIssue, updateIssue } from "../services/issues.ts"
 
 export const issueHandlers = {
   async listIssues({ deps, actor, query }) {
@@ -13,6 +13,9 @@ export const issueHandlers = {
   },
   async updateIssue({ deps, actor, params, body }) {
     return updateIssue(deps, actor, params.issue, body)
+  },
+  async moveIssue({ deps, actor, params, body }) {
+    return moveIssue(deps, actor, params.issue, body)
   },
   async archiveIssue({ deps, actor, params, body }) {
     return archiveIssue(deps, actor, params.issue, body.archived)

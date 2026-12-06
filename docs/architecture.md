@@ -205,6 +205,7 @@ board's own code (`board:client`), not as the user. They're fine for system writ
 | --- | --- | --- |
 | Users, projects, issues, relations, agent keys, saved views, inbox, webhooks | our tables, schema `bord` | `packages/db/src/schema.ts` |
 | Issue numbering | `projects.issue_seq`, bumped in the create transaction | `API-123` |
+| Board order (Kanban) | `issues.rank`: a fractional index key per project, `COLLATE "C"` | new issues go on top; `POST /api/v1/issues/:issue/move {after?, before?, state?}` writes one row between its neighbours (stale or tied neighbours: right after `after`). A reorder alone isn't posted to the thread or `event_log` and keeps `updated_at`; a state change is an ordinary edit. `?sort=manual` lists in this order. The web remembers List/Board per browser (`localStorage` `bord.projectLayout`) |
 | Full-text search | `issues.search` generated tsvector (english, title A / description B) + GIN | `?q=` uses `websearch_to_tsquery` |
 | Issue timeline + comments | board: the issue's thread in `projects/<key>` | root id in `issues.board_thread_id` |
 | Tasks | board tasks, **not** our tables | see below |
