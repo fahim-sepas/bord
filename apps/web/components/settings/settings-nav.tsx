@@ -30,7 +30,7 @@ const links = [
     href: "/settings/projects",
     label: "Projects",
     icon: FolderIcon,
-    admin: true,
+    admin: false,
   },
   {
     href: "/settings/people",

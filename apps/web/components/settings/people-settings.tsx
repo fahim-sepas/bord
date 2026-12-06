@@ -1,6 +1,12 @@
 "use client"
 
-import type { Role, User, UserPassword } from "@bord/contracts"
+import {
+  CreateUser,
+  type Role,
+  type User,
+  type UserPassword,
+  Username,
+} from "@bord/contracts"
 import { useQuery } from "@tanstack/react-query"
 import {
   ArrowCounterClockwiseIcon,
@@ -91,8 +97,35 @@ import {
 import { Skeleton } from "@/components/ui/skeleton"
 import { toast } from "@/components/ui/toast"
 
-const USERNAME_PATTERN = /^[a-z][a-z0-9_-]{0,31}$/
-const EMAIL_PATTERN = /^\S+@\S+\.\S+$/
+const validUsername = (value: string) => Username.safeParse(value).success
+/** The server's own email rule (trimmed, lowercased, then z.email()). */
+const validEmail = (value: string) =>
+  CreateUser.shape.email.safeParse(value).success
+
+/**
+ * A dialog's subject that outlives closing: `close()` hides the dialog but
+ * keeps the target, so its text doesn't blank out during the close animation.
+ */
+function useDialogTarget<T>() {
+  const [state, setState] = React.useState<{ target: T | null; open: boolean }>(
+    {
+      target: null,
+      open: false,
+    }
+  )
+  return {
+    target: state.target,
+    open: state.open,
+    show: React.useCallback(
+      (target: T) => setState({ target, open: true }),
+      []
+    ),
+    close: React.useCallback(
+      () => setState((s) => ({ ...s, open: false })),
+      []
+    ),
+  }
+}
 
 const roleItems = [
   { value: "member", label: "Member" },
@@ -109,7 +142,9 @@ async function copyText(value: string) {
 }
 
 export function PeopleSettings() {
-  const { data: me, isLoading } = useMe()
+  const { data: me, isLoading, error } = useMe()
+
+  if (error) return <QueryError error={error} what="Your account" />
 
   if (isLoading) {
     return (
@@ -150,9 +185,11 @@ function PeopleAdmin() {
   const update = useUpdateUser()
   const resetPassword = useResetUserPassword()
 
+  // Everyone's live keys. Its own key (under the agentKeys prefix, so key
+  // changes refresh it) so it never shares a cache entry with the Agent keys screen.
   const agentKeys = useQuery({
-    queryKey: keys.agentKeys(true),
-    queryFn: () => api.agentKeys.list({ all: true, revoked: true }),
+    queryKey: [...keys.agentKeysAll, "live-everyone"],
+    queryFn: () => api.agentKeys.list({ all: true, revoked: false }),
   })
 
   const activeKeyCounts = React.useMemo(() => {
@@ -166,12 +203,15 @@ function PeopleAdmin() {
 
   const [addOpen, setAddOpen] = React.useState(false)
   const [editing, setEditing] = React.useState<User | null>(null)
-  const [roleTarget, setRoleTarget] = React.useState<User | null>(null)
-  const [deactivateTarget, setDeactivateTarget] = React.useState<{
+  const roleDialog = useDialogTarget<User>()
+  const roleTarget = roleDialog.target
+  const deactivateDialog = useDialogTarget<{
     user: User
     deactivated: boolean
-  } | null>(null)
-  const [resetTarget, setResetTarget] = React.useState<User | null>(null)
+  }>()
+  const deactivateTarget = deactivateDialog.target
+  const resetDialog = useDialogTarget<User>()
+  const resetTarget = resetDialog.target
   const [password, setPassword] = React.useState<UserPassword | null>(null)
 
   const people = React.useMemo(() => {
@@ -191,7 +231,7 @@ function PeopleAdmin() {
       { user: roleTarget.id, patch: { role: nextRole } },
       {
         onSuccess: (person) => {
-          setRoleTarget(null)
+          roleDialog.close()
           toast.success(
             person.role === "admin"
               ? `${person.displayName} is now an admin`
@@ -210,7 +250,7 @@ function PeopleAdmin() {
       { user: user.id, patch: { deactivated } },
       {
         onSuccess: (person) => {
-          setDeactivateTarget(null)
+          deactivateDialog.close()
           toast.success(
             person.deactivatedAt
               ? `Deactivated ${person.displayName}`
@@ -226,7 +266,7 @@ function PeopleAdmin() {
     if (!resetTarget) return
     resetPassword.mutate(resetTarget.id, {
       onSuccess: (result) => {
-        setResetTarget(null)
+        resetDialog.close()
         setPassword(result)
       },
       onError: (error) => toast.error(errorMessage(error)),
@@ -279,10 +319,10 @@ function PeopleAdmin() {
               activeKeyCount={activeKeyCounts.get(person.id) ?? 0}
               keysLoading={agentKeys.isLoading}
               onEdit={() => setEditing(person)}
-              onRole={() => setRoleTarget(person)}
-              onReset={() => setResetTarget(person)}
+              onRole={() => roleDialog.show(person)}
+              onReset={() => resetDialog.show(person)}
               onDeactivate={(deactivated) =>
-                setDeactivateTarget({ user: person, deactivated })
+                deactivateDialog.show({ user: person, deactivated })
               }
             />
           ))}
@@ -302,9 +342,9 @@ function PeopleAdmin() {
       ) : null}
 
       <AlertDialog
-        open={Boolean(roleTarget)}
+        open={roleDialog.open}
         onOpenChange={(open) => {
-          if (!open) setRoleTarget(null)
+          if (!open) roleDialog.close()
         }}
       >
         <AlertDialogContent>
@@ -333,9 +373,9 @@ function PeopleAdmin() {
       </AlertDialog>
 
       <AlertDialog
-        open={Boolean(deactivateTarget)}
+        open={deactivateDialog.open}
         onOpenChange={(open) => {
-          if (!open) setDeactivateTarget(null)
+          if (!open) deactivateDialog.close()
         }}
       >
         <AlertDialogContent>
@@ -367,9 +407,9 @@ function PeopleAdmin() {
       </AlertDialog>
 
       <AlertDialog
-        open={Boolean(resetTarget)}
+        open={resetDialog.open}
         onOpenChange={(open) => {
-          if (!open) setResetTarget(null)
+          if (!open) resetDialog.close()
         }}
       >
         <AlertDialogContent>
@@ -545,7 +585,7 @@ function AddPersonDialog({
     ? submitted
       ? "A username is required."
       : null
-    : !USERNAME_PATTERN.test(username)
+    : !validUsername(username)
       ? "Use lowercase letters, digits, _ or -, starting with a letter (max 32)."
       : null
   const nameError =
@@ -554,7 +594,7 @@ function AddPersonDialog({
     ? submitted
       ? "An email is required."
       : null
-    : !EMAIL_PATTERN.test(email)
+    : !validEmail(email)
       ? "Enter a valid email address."
       : null
 
@@ -568,6 +608,8 @@ function AddPersonDialog({
   }
 
   function handleOpenChange(next: boolean) {
+    // Closing mid-request would lose the one-time password.
+    if (!next && create.isPending) return
     if (!next) reset()
     onOpenChange(next)
   }
@@ -575,11 +617,7 @@ function AddPersonDialog({
   function handleSubmit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault()
     setSubmitted(true)
-    if (
-      !USERNAME_PATTERN.test(username) ||
-      !displayName.trim() ||
-      !EMAIL_PATTERN.test(email)
-    ) {
+    if (!validUsername(username) || !displayName.trim() || !validEmail(email)) {
       return
     }
     create.mutate(
@@ -700,6 +738,7 @@ function AddPersonDialog({
           <Button
             type="button"
             variant="outline"
+            disabled={create.isPending}
             onClick={() => handleOpenChange(false)}
           >
             Cancel
@@ -727,23 +766,32 @@ function EditPersonDialog({
   const [submitted, setSubmitted] = React.useState(false)
   const nameError =
     submitted && !displayName.trim() ? "A display name is required." : null
-  const emailError = !email
-    ? submitted
+  // An email can be changed but not removed; someone without one may stay so.
+  const emailRequired = person.email !== null
+  const emailError = !email.trim()
+    ? submitted && emailRequired
       ? "An email is required."
       : null
-    : !EMAIL_PATTERN.test(email)
+    : !validEmail(email)
       ? "Enter a valid email address."
       : null
 
   function handleSubmit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault()
     setSubmitted(true)
-    if (!displayName.trim() || !EMAIL_PATTERN.test(email)) return
+    if (!displayName.trim()) return
+    if (email.trim() ? !validEmail(email) : emailRequired) return
+    const patch: { displayName?: string; email?: string } = {}
+    if (displayName.trim() !== person.displayName)
+      patch.displayName = displayName.trim()
+    if (email.trim() && email.trim().toLowerCase() !== person.email)
+      patch.email = email.trim()
+    if (Object.keys(patch).length === 0) {
+      onOpenChange(false)
+      return
+    }
     update.mutate(
-      {
-        user: person.id,
-        patch: { displayName: displayName.trim(), email: email.trim() },
-      },
+      { user: person.id, patch },
       {
         onSuccess: () => {
           toast.success("Person updated")
@@ -818,13 +866,9 @@ function PasswordDialog({
   onClose: () => void
 }) {
   if (!result) return null
+  // Only "Done" closes it: an outside click or Esc would lose the password for good.
   return (
-    <Dialog
-      open
-      onOpenChange={(open) => {
-        if (!open) onClose()
-      }}
-    >
+    <Dialog open onOpenChange={() => {}}>
       <DialogContent>
         <DialogHeader>
           <DialogTitle>{title}</DialogTitle>

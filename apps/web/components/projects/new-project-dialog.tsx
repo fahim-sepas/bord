@@ -1,6 +1,6 @@
 "use client"
 
-import type { Project } from "@bord/contracts"
+import { type Project, ProjectKey } from "@bord/contracts"
 import { useRouter } from "next/navigation"
 import * as React from "react"
 
@@ -27,7 +27,7 @@ import { Switch } from "@/components/ui/switch"
 import { Textarea } from "@/components/ui/textarea"
 import { toast } from "@/components/ui/toast"
 
-const PROJECT_KEY_PATTERN = /^[A-Z][A-Z0-9]{1,9}$/
+const validKey = (key: string) => ProjectKey.safeParse(key).success
 
 export function NewProjectDialog({
   open,
@@ -66,7 +66,7 @@ export function NewProjectDialog({
     ? submitted
       ? "A key is required."
       : null
-    : !PROJECT_KEY_PATTERN.test(key)
+    : !validKey(key)
       ? "Use 2-10 uppercase letters or digits, starting with a letter."
       : null
   const nameError = submitted && !name.trim() ? "A name is required." : null
@@ -79,7 +79,7 @@ export function NewProjectDialog({
   function handleSubmit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault()
     setSubmitted(true)
-    if (!PROJECT_KEY_PATTERN.test(key) || !name.trim()) return
+    if (!validKey(key) || !name.trim()) return
     create.mutate(
       {
         key,
@@ -170,7 +170,6 @@ export function NewProjectDialog({
                 id={`${formId}-approval`}
                 checked={approvalGate}
                 onCheckedChange={setApprovalGate}
-                aria-label="Require approval for agent-created tasks"
               />
             </Field>
           </FieldGroup>

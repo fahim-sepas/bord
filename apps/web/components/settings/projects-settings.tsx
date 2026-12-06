@@ -104,41 +104,54 @@ function ProjectsOverview({ isAdmin }: { isAdmin: boolean }) {
   const projects = useProjects()
   const [showArchived, setShowArchived] = React.useState(false)
   const archived = useArchivedProjects(showArchived)
-  const update = useUpdateProject()
+  const gate = useUpdateProject()
+  const archive = useUpdateProject()
+  /** Projects whose gate switch is saving: one per row, not one for the page. */
+  const [gatePending, setGatePending] = React.useState<ReadonlySet<string>>(
+    new Set()
+  )
 
   const [createOpen, setCreateOpen] = React.useState(false)
   const [editing, setEditing] = React.useState<Project | null>(null)
+  // Kept while the dialog closes so its text doesn't blank out.
   const [archiveTarget, setArchiveTarget] = React.useState<{
     project: Project
     archived: boolean
   } | null>(null)
+  const [archiveOpen, setArchiveOpen] = React.useState(false)
 
-  function setGate(project: Project, checked: boolean) {
-    update.mutate(
-      {
+  async function setGate(project: Project, checked: boolean) {
+    if (gatePending.has(project.id)) return
+    setGatePending((set) => new Set(set).add(project.id))
+    try {
+      const next = await gate.mutateAsync({
         project: project.key,
         patch: { requireAgentTaskApproval: checked },
-      },
-      {
-        onSuccess: (next) =>
-          toast.success(
-            next.requireAgentTaskApproval
-              ? `Approval gate on for ${next.key}`
-              : `Approval gate off for ${next.key}`
-          ),
-        onError: (error) => toast.error(errorMessage(error)),
-      }
-    )
+      })
+      toast.success(
+        next.requireAgentTaskApproval
+          ? `Approval gate on for ${next.key}`
+          : `Approval gate off for ${next.key}`
+      )
+    } catch (error) {
+      toast.error(errorMessage(error))
+    } finally {
+      setGatePending((set) => {
+        const rest = new Set(set)
+        rest.delete(project.id)
+        return rest
+      })
+    }
   }
 
   function confirmArchive() {
     if (!archiveTarget) return
     const { project, archived: nextArchived } = archiveTarget
-    update.mutate(
+    archive.mutate(
       { project: project.key, patch: { archived: nextArchived } },
       {
         onSuccess: (next) => {
-          setArchiveTarget(null)
+          setArchiveOpen(false)
           toast.success(
             next.archived ? `Archived ${next.key}` : `Restored ${next.key}`
           )
@@ -211,10 +224,13 @@ function ProjectsOverview({ isAdmin }: { isAdmin: boolean }) {
               key={project.id}
               project={project}
               isAdmin={isAdmin}
-              gatePending={update.isPending}
+              gatePending={gatePending.has(project.id)}
               onEdit={() => setEditing(project)}
-              onGateChange={(checked) => setGate(project, checked)}
-              onArchive={() => setArchiveTarget({ project, archived: true })}
+              onGateChange={(checked) => void setGate(project, checked)}
+              onArchive={() => {
+                setArchiveTarget({ project, archived: true })
+                setArchiveOpen(true)
+              }}
             />
           ))}
         </ItemGroup>
@@ -255,12 +271,13 @@ function ProjectsOverview({ isAdmin }: { isAdmin: boolean }) {
                   key={project.id}
                   project={project}
                   isAdmin={isAdmin}
-                  gatePending={update.isPending}
+                  gatePending={gatePending.has(project.id)}
                   onEdit={() => setEditing(project)}
-                  onGateChange={(checked) => setGate(project, checked)}
-                  onArchive={() =>
+                  onGateChange={(checked) => void setGate(project, checked)}
+                  onArchive={() => {
                     setArchiveTarget({ project, archived: false })
-                  }
+                    setArchiveOpen(true)
+                  }}
                 />
               ))}
             </ItemGroup>
@@ -285,9 +302,9 @@ function ProjectsOverview({ isAdmin }: { isAdmin: boolean }) {
       ) : null}
 
       <AlertDialog
-        open={Boolean(archiveTarget)}
+        open={archiveOpen}
         onOpenChange={(open) => {
-          if (!open) setArchiveTarget(null)
+          if (!open && !archive.isPending) setArchiveOpen(false)
         }}
       >
         <AlertDialogContent>
@@ -320,7 +337,7 @@ function ProjectsOverview({ isAdmin }: { isAdmin: boolean }) {
             <AlertDialogAction
               variant={archiveTarget?.archived ? "destructive" : "default"}
               onClick={confirmArchive}
-              disabled={update.isPending}
+              disabled={archive.isPending}
             >
               {archiveTarget?.archived ? "Archive project" : "Restore project"}
             </AlertDialogAction>

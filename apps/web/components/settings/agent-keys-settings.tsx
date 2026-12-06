@@ -92,10 +92,9 @@ export function AgentKeysSettings() {
   const list = useQuery({
     queryKey: keys.agentKeys(showAll),
     queryFn: () =>
-      api.agentKeys.list({
-        all: showAll || undefined,
-        revoked: true,
-      }),
+      // No `revoked` filter: live and revoked keys (revoked ones render dimmed).
+      // `revoked: true` would return only revoked keys.
+      api.agentKeys.list({ all: showAll || undefined }),
   })
 
   const create = useMutation({

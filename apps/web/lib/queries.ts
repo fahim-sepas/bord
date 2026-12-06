@@ -12,6 +12,7 @@ import type {
   Issue,
   IssueListQuery,
   Page,
+  Project,
   RouteBody,
   UpdateIssue,
   User,
@@ -131,8 +132,14 @@ export function useUpdateProject() {
     onSuccess: (project) => {
       client.setQueryData(keys.project(project.key), project)
       client.setQueryData(keys.project(project.id), project)
-      void client.invalidateQueries({ queryKey: keys.projects })
+      // Write it into both lists at once so switches don't flick back until the refetch.
+      for (const key of [keys.projects, keys.archivedProjects]) {
+        client.setQueryData<Project[]>(key, (list) =>
+          list?.map((p) => (p.id === project.id ? project : p))
+        )
+      }
       void client.invalidateQueries({ queryKey: keys.issuesAll })
+      return client.invalidateQueries({ queryKey: keys.projects })
     },
   })
 }
