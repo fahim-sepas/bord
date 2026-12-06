@@ -868,8 +868,13 @@ function PasswordDialog({
   if (!result) return null
   // Only "Done" closes it: an outside click or Esc would lose the password for good.
   return (
-    <Dialog open onOpenChange={() => {}}>
-      <DialogContent>
+    <Dialog
+      open
+      onOpenChange={(_open, details) =>
+        (details as { cancel?: () => void } | undefined)?.cancel?.()
+      }
+    >
+      <DialogContent showCloseButton={false}>
         <DialogHeader>
           <DialogTitle>{title}</DialogTitle>
           <DialogDescription>
