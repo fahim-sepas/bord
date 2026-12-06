@@ -1,5 +1,5 @@
 {
-  "id": "f128aa80-4777-47bf-9765-36c87011211a",
+  "id": "d0353a0a-0318-4dec-a36f-d5719d6be5a8",
   "prevId": "8d727ebd-185a-4c99-9a81-77b84833f132",
   "version": "7",
   "dialect": "postgresql",
@@ -846,7 +846,7 @@
               "nulls": "last"
             }
           ],
-          "isUnique": false,
+          "isUnique": true,
           "concurrently": false,
           "method": "btree",
           "with": {}

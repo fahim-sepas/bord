@@ -222,7 +222,7 @@ export const issues = bord.table(
   (t) => [
     uniqueIndex("issues_project_number").on(t.projectId, t.number),
     index("issues_project_state").on(t.projectId, t.state),
-    index("issues_project_rank").on(t.projectId, t.rank),
+    uniqueIndex("issues_project_rank").on(t.projectId, t.rank),
     index("issues_assignee").on(t.assigneeUserId),
     index("issues_updated").on(t.updatedAt),
     index("issues_labels").using("gin", t.labels),

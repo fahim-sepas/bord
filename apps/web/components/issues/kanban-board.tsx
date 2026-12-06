@@ -80,6 +80,7 @@ export function KanbanBoard({
             state: details.to as IssueState,
             after: (after && byKey.get(after)) || null,
             before: (before && byKey.get(before)) || null,
+            known: issues,
           },
           { onError: (error) => toast.error(`Couldn't move ${issue.key}`, { description: errorMessage(error) }) }
         )

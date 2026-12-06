@@ -115,8 +115,9 @@ export function IssuesView({
 
   const touched = params.has("f")
   const userFilter = touched || !initial ? filterFromSearchParams(params) : initial
-  // The URL (a shared link) wins, then a saved view's layout, then the last one picked here.
-  // IssuesView renders only in the browser (behind its project query), so storage is readable.
+  // On a project page: the URL (a shared link) wins, then `initialLayout` if given, then the
+  // layout last picked in this browser. IssuesView renders only in the browser (behind its
+  // project query), so storage is readable here.
   const [preferred, setPreferred] = React.useState<Layout | null>(() => (project ? storedLayout() : null))
   const layout: Layout =
     project && (params.get("layout") ?? initialLayout ?? preferred) === "board" ? "board" : "list"
@@ -133,11 +134,12 @@ export function IssuesView({
       const search = filterToSearchParams(next)
       // `f` marks the URL as the source of truth once edited, so a saved view's own filter stops applying.
       if (initial) search.set("f", "1")
-      if (nextLayout === "board") search.set("layout", "board")
+      // On a project page the URL always says which layout, so a shared link opens as it was.
+      if (project) search.set("layout", nextLayout)
       const qs = search.toString()
       router.replace(qs ? `${pathname}?${qs}` : pathname, { scroll: false })
     },
-    [initial, layout, pathname, router]
+    [initial, layout, pathname, project, router]
   )
   const setQuery = React.useCallback(
     (q: string) => setFilter({ ...userFilter, q: q || undefined }),

@@ -83,6 +83,23 @@ describe("issue order on the board", () => {
     expect(order.indexOf(r.key)).toBeLessThan(order.indexOf(p.key))
   })
 
+  it("never lands on another column's rank: issues elsewhere sit between a column's cards", async () => {
+    await api.as(ronin).projects.create({ key: "MOT", name: "Ties" })
+    const make = (title: string, state: Issue["state"]) => api.as(ronin).issues.create({ project: "MOT", title, state })
+    const a = await make("A", "todo")
+    const b = await make("B", "in_progress")
+    const c = await make("C", "todo")
+    const d = await make("D", "todo") // todo: D, C, A; B's rank sits between C and A
+    await api.as(ronin).issues.move(d.key, { after: c.key, before: a.key })
+    expect(await column("todo", "MOT")).toEqual([c.key, d.key, a.key])
+    await api.as(ronin).issues.move(b.key, { state: "todo" }) // keeps its rank: between D and A
+    expect(await column("todo", "MOT")).toEqual([c.key, d.key, b.key, a.key])
+    await api.as(ronin).issues.move(c.key, { after: b.key, before: a.key })
+    expect(await column("todo", "MOT")).toEqual([d.key, b.key, c.key, a.key])
+    const page = await api.as(ronin).issues.list({ project: ["MOT"], sort: "manual" })
+    expect(new Set(page.items.map((i) => i.rank)).size).toBe(page.items.length)
+  })
+
   it("refuses neighbours elsewhere, itself, an empty body and agents closing issues", async () => {
     const [first, second] = await column("todo")
     const other = await api.as(ronin).issues.create({ project: "MOX", title: "Away" })

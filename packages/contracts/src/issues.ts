@@ -95,7 +95,7 @@ export const Issue = z.object({
   boardThreadId: BoardMessageId.nullable(),
   /**
    * Manual order within the project: the Kanban board sorts each column by it.
-   * Opaque; compare bytewise (`a < b`), not with `localeCompare`.
+   * Opaque and unique per project; compare bytewise (`a < b`), not with `localeCompare`.
    */
   rank: z.string(),
   /**
@@ -173,9 +173,9 @@ export type UpdateIssue = z.infer<typeof UpdateIssue>
 
 /**
  * Puts an issue in a column of the board, at a position: right after `after`,
- * right before `before` (ids or keys of issues in the same project), or, with
- * both, between them. Neither keeps its place. `state` moves it to that
- * column, with the same rules and thread post as an edit.
+ * else right before `before` (ids or keys of issues in the same project; send
+ * both, the server goes by `after`). Neither keeps its place. `state` moves it
+ * to that column, with the same rules and thread post as an edit.
  */
 export const MoveIssue = z
   .object({

@@ -262,28 +262,46 @@ export function compareRank(a: Issue, b: Issue) {
 }
 
 /**
- * Places an issue on the board: right after `after`, before `before`, in
- * `state`'s column. The card lands at once with a provisional rank between its
- * neighbours; the server's answer replaces it.
+ * The rank the server will give `issue` (see `moveIssue`): right after
+ * `after` and before the next rank among every issue known here, else right
+ * before `before`. Ranks are one sequence per project, so the next rank can
+ * belong to another column's issue. Null when the list here doesn't allow one.
+ */
+function provisionalRank(issue: Issue, known: Issue[], after: Issue | null, before: Issue | null): string | null {
+  const others = known.filter((i) => i.projectId === issue.projectId && i.id !== issue.id).map((i) => i.rank)
+  try {
+    if (after) {
+      const next = others.filter((r) => r > after.rank).sort()[0] ?? null
+      return generateKeyBetween(after.rank, next)
+    }
+    if (before) {
+      const prev = others.filter((r) => r < before.rank).sort().at(-1) ?? null
+      return generateKeyBetween(prev, before.rank)
+    }
+  } catch {
+    // Out of step with the server: its answer puts the card right.
+  }
+  return null
+}
+
+/**
+ * Places an issue on the board: right after `after`, else before `before`, in
+ * `state`'s column. The card lands at once with a provisional rank; the
+ * server's answer replaces it.
  */
 export function useMoveIssue() {
   const client = useQueryClient()
   return useMutation({
-    mutationFn: ({ issue, state, after, before }: { issue: Issue; state?: IssueState; after: Issue | null; before: Issue | null }) =>
+    mutationFn: ({ issue, state, after, before }: MoveVars) =>
       api.issues.move(issue.id, {
         ...(state && state !== issue.state ? { state } : {}),
         after: after?.id ?? null,
         before: before?.id ?? null,
       }),
-    onMutate: async ({ issue, state, after, before }) => {
+    onMutate: async ({ issue, state, after, before, known }) => {
       await client.cancelQueries({ queryKey: keys.issuesAll })
       const snapshot = client.getQueriesData({ queryKey: keys.issuesAll })
-      let rank = issue.rank
-      try {
-        if (after || before) rank = generateKeyBetween(after?.rank ?? null, before?.rank ?? null)
-      } catch {
-        // Neighbours out of order here (a stale list): the server sorts it out.
-      }
+      const rank = provisionalRank(issue, known, after, before) ?? issue.rank
       writeIssueToCache(client, { ...issue, rank, ...(state ? { state } : {}) })
       return { snapshot, issue }
     },
@@ -297,6 +315,15 @@ export function useMoveIssue() {
       if (state && state !== issue.state) void client.invalidateQueries({ queryKey: keys.timeline(issue.key) })
     },
   })
+}
+
+type MoveVars = {
+  issue: Issue
+  state?: IssueState
+  after: Issue | null
+  before: Issue | null
+  /** Every issue the board shows, for the provisional rank. */
+  known: Issue[]
 }
 
 export function useCreateIssue() {

@@ -333,28 +333,30 @@ export function LabelsPicker({
         </span>
       </DropdownMenuTrigger>
       <DropdownMenuContent className="w-64">
-        <form
-          className="flex gap-1 p-1"
-          onSubmit={(e) => {
-            e.preventDefault()
-            addDraft()
-          }}
-        >
+        {/* Not a <form>: pickers sit inside forms (the new-issue dialog), and React
+            bubbles a submit through the portal to the outer form, which would submit it. */}
+        <div className="flex gap-1 p-1">
           <Input
             value={draft}
             onChange={(e) => setDraft(e.target.value)}
             onKeyDown={(e) => {
+              if (e.key === "Enter") {
+                e.preventDefault()
+                e.stopPropagation()
+                addDraft()
+                return
+              }
               // Keep typing in the field instead of the menu's typeahead.
-              if (e.key !== "Escape" && e.key !== "Enter") e.stopPropagation()
+              if (e.key !== "Escape") e.stopPropagation()
             }}
             placeholder="key=value, e.g. type=bug"
             aria-label="New label"
             className="h-7 text-xs"
           />
-          <Button type="submit" size="icon" variant="outline" disabled={!valid} aria-label="Add label">
+          <Button type="button" size="icon" variant="outline" disabled={!valid} aria-label="Add label" onClick={addDraft}>
             <PlusIcon />
           </Button>
-        </form>
+        </div>
         {options.length ? <DropdownMenuSeparator /> : null}
         <DropdownMenuGroup>
           {options.map((label) => (
