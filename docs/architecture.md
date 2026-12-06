@@ -160,8 +160,8 @@ routes, all `access: "admin"` and served by `services/people.ts` (which `pnpm us
 - **Deactivation** sets `users.deactivated_at` (migration 0004) and deletes their sessions.
   While it's set: better-auth refuses to create a session (`databaseHooks.session.create`),
   `authenticate` ignores any session, mock auth and dev login refuse them, and
-  `authenticateAgentKey` refuses their keys (401). Keys aren't revoked, so reactivating
-  restores them. `User.deactivatedAt` is public: pickers leave deactivated people out, while
+  `authenticateAgentKey` refuses their keys (401); an open `/api/v1/events` stream ends at its
+  next heartbeat. Keys aren't revoked, so reactivating restores them. `User.deactivatedAt` is public: pickers leave deactivated people out, while
   existing assignees and authors still render.
 
 An LDAP plugin later owns role and activation for directory users (groups → role; in neither
