@@ -2,7 +2,13 @@
 
 import Link from "next/link"
 import { usePathname } from "next/navigation"
-import { KeyIcon, UserCircleIcon, WebhooksLogoIcon } from "@phosphor-icons/react"
+import {
+  FolderIcon,
+  KeyIcon,
+  UserCircleIcon,
+  UsersIcon,
+  WebhooksLogoIcon,
+} from "@phosphor-icons/react"
 import { cn } from "cn"
 
 import { Badge } from "@/components/ui/badge"
@@ -19,6 +25,18 @@ const links = [
     label: "Agent keys",
     icon: KeyIcon,
     admin: false,
+  },
+  {
+    href: "/settings/projects",
+    label: "Projects",
+    icon: FolderIcon,
+    admin: true,
+  },
+  {
+    href: "/settings/people",
+    label: "People",
+    icon: UsersIcon,
+    admin: true,
   },
   {
     href: "/settings/webhooks",
