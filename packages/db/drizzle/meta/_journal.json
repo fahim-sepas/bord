@@ -36,6 +36,13 @@
       "when": 1796545525884,
       "tag": "0004_user_deactivation",
       "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "7",
+      "when": 1796547735940,
+      "tag": "0005_issue_rank",
+      "breakpoints": true
     }
   ]
 }

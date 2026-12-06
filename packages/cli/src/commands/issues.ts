@@ -104,7 +104,7 @@ export const issueCommands: Command[] = [
       flag("--archived", "Archived issues instead of live ones"),
       opt(
         "--sort",
-        "updated_desc (default), created_desc, created_asc, priority, due_date",
+        "updated_desc (default), created_desc, created_asc, priority, due_date, manual (the board's order)",
         {
           valueName: "order",
         }

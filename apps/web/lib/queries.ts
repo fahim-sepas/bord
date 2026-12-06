@@ -11,12 +11,14 @@ import type {
   ActivityWho,
   Issue,
   IssueListQuery,
+  IssueState,
   Page,
   Project,
   RouteBody,
   UpdateIssue,
   User,
 } from "@bord/contracts"
+import { generateKeyBetween } from "fractional-indexing"
 import * as React from "react"
 
 import { api, isApiError } from "@/lib/api"
@@ -249,6 +251,50 @@ export function useUpdateIssue() {
     onSuccess: (issue) => writeIssueToCache(client, issue),
     onSettled: (_data, _error, { issue }) => {
       void client.invalidateQueries({ queryKey: keys.timeline(issue.key) })
+    },
+  })
+}
+
+/** Bytewise, as the server orders ranks (COLLATE "C"); ties by id, as the server breaks them. */
+export function compareRank(a: Issue, b: Issue) {
+  if (a.rank !== b.rank) return a.rank < b.rank ? -1 : 1
+  return a.id < b.id ? -1 : a.id > b.id ? 1 : 0
+}
+
+/**
+ * Places an issue on the board: right after `after`, before `before`, in
+ * `state`'s column. The card lands at once with a provisional rank between its
+ * neighbours; the server's answer replaces it.
+ */
+export function useMoveIssue() {
+  const client = useQueryClient()
+  return useMutation({
+    mutationFn: ({ issue, state, after, before }: { issue: Issue; state?: IssueState; after: Issue | null; before: Issue | null }) =>
+      api.issues.move(issue.id, {
+        ...(state && state !== issue.state ? { state } : {}),
+        after: after?.id ?? null,
+        before: before?.id ?? null,
+      }),
+    onMutate: async ({ issue, state, after, before }) => {
+      await client.cancelQueries({ queryKey: keys.issuesAll })
+      const snapshot = client.getQueriesData({ queryKey: keys.issuesAll })
+      let rank = issue.rank
+      try {
+        if (after || before) rank = generateKeyBetween(after?.rank ?? null, before?.rank ?? null)
+      } catch {
+        // Neighbours out of order here (a stale list): the server sorts it out.
+      }
+      writeIssueToCache(client, { ...issue, rank, ...(state ? { state } : {}) })
+      return { snapshot, issue }
+    },
+    onError: (_error, _vars, context) => {
+      if (!context) return
+      for (const [key, data] of context.snapshot) client.setQueryData(key, data)
+      writeIssueToCache(client, context.issue)
+    },
+    onSuccess: (issue) => writeIssueToCache(client, issue),
+    onSettled: (_data, _error, { issue, state }) => {
+      if (state && state !== issue.state) void client.invalidateQueries({ queryKey: keys.timeline(issue.key) })
     },
   })
 }

@@ -44,6 +44,7 @@ function issue(overrides: Record<string, unknown> = {}) {
     estimate: 3,
     needsInput: false,
     boardThreadId: "101",
+    rank: "a0",
     createdBy: { ...AGENT, kind: "user", userId: USER.id, username: "ronin", displayName: "Ronin" },
     archivedAt: null,
     createdAt: NOW,

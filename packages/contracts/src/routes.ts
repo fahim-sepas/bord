@@ -17,6 +17,7 @@ import {
 } from "./inbox.ts"
 import {
   ArchiveIssue,
+  MoveIssue,
   CreateIssue,
   Issue,
   IssueListQuery,
@@ -289,6 +290,15 @@ export const routes = {
       "Edit fields; each edit is also posted to the thread. Agents can't set done/canceled",
     params: issueParams,
     body: UpdateIssue,
+    response: Issue,
+  }),
+  moveIssue: route({
+    method: "POST",
+    path: "/api/v1/issues/:issue/move",
+    access: "any",
+    summary: "Reorder on the board: place after or before a neighbour, optionally in another state",
+    params: issueParams,
+    body: MoveIssue,
     response: Issue,
   }),
   archiveIssue: route({

@@ -76,6 +76,11 @@ export function createBordClient(options: BordClientOptions = {}) {
         body: RouteBody<"updateIssue">,
         init?: BordRequestInit
       ) => request("updateIssue", { params: { issue }, body }, init),
+      move: (
+        issue: string,
+        body: RouteBody<"moveIssue">,
+        init?: BordRequestInit
+      ) => request("moveIssue", { params: { issue }, body }, init),
       archive: (
         issue: string,
         body: RouteBody<"archiveIssue"> = {},
@@ -274,6 +279,7 @@ const covered = {
   createIssue: true,
   getIssue: true,
   updateIssue: true,
+  moveIssue: true,
   archiveIssue: true,
   deleteIssue: true,
   listRelations: true,

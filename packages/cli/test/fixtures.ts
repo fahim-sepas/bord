@@ -92,6 +92,7 @@ export function issue(overrides: Partial<Issue> = {}): Issue {
     estimate: 5,
     needsInput: true,
     boardThreadId: "42",
+    rank: "a0",
     createdBy: actor,
     archivedAt: null,
     createdAt: AT,

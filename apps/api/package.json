@@ -20,6 +20,7 @@
     "@vercel/board": "0.64.0",
     "better-auth": "1.7.29",
     "drizzle-orm": "^0.45.4",
+    "fractional-indexing": "^4.0.0",
     "hono": "^4.13.23",
     "pg": "^8.23.1",
     "zod": "^4.6.7"
