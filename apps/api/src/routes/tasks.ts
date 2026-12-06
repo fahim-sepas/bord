@@ -9,6 +9,7 @@ import {
   createTask,
   failTask,
   getTask,
+  listPendingApprovals,
   listTasks,
   releaseTask,
   renewTask,
@@ -54,5 +55,8 @@ export const taskHandlers = {
   },
   async approveTask({ deps, actor, params }) {
     return approveTask(deps, actor, params.task)
+  },
+  async listApprovals({ deps, actor, query }) {
+    return listPendingApprovals(deps, actor, query)
   },
 } satisfies Handlers

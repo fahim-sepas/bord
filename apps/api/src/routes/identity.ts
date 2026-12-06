@@ -5,9 +5,10 @@ import { deleteCookie, setCookie } from "hono/cookie"
 import { DEV_USER_COOKIE, MockAuthProvider } from "../auth/mock.ts"
 import type { Actor } from "../auth/types.ts"
 import { actorUser } from "../auth/types.ts"
-import { ApiError, notFound } from "../http/errors.ts"
+import { ApiError, forbidden, notFound } from "../http/errors.ts"
 import type { Handlers } from "../http/router.ts"
 import { actorRefOf } from "../services/actors.ts"
+import { createPerson, resetPassword, updatePerson } from "../services/people.ts"
 import { findUser } from "../services/users.ts"
 
 export function toUser(row: UserRow): User {
@@ -49,6 +50,7 @@ export const identityHandlers = {
     mockAuth(deps.auth)
     const user = await findUser(deps.db, body.user)
     if (!user) throw notFound(`user ${body.user}`)
+    if (user.deactivatedAt) throw forbidden("this account is deactivated")
     setCookie(c, DEV_USER_COOKIE, user.id, { path: "/", httpOnly: true, sameSite: "Lax", maxAge: 60 * 60 * 24 * 30 })
     return toMe({ kind: "user", user })
   },
@@ -68,5 +70,23 @@ export const identityHandlers = {
     const user = await findUser(deps.db, params.user)
     if (!user) throw notFound(`user ${params.user}`)
     return toUser(user)
+  },
+
+  async createUser({ deps, body }) {
+    const { user, password } = await createPerson(deps.db, body)
+    return { user: toUser(user), password }
+  },
+
+  async updateUser({ deps, actor, params, body }) {
+    const user = await findUser(deps.db, params.user)
+    if (!user) throw notFound(`user ${params.user}`)
+    return toUser(await updatePerson(deps.db, actor, params.user, body))
+  },
+
+  async resetUserPassword({ deps, params }) {
+    const user = await findUser(deps.db, params.user)
+    if (!user) throw notFound(`user ${params.user}`)
+    const reset = await resetPassword(deps.db, user.id)
+    return { user: toUser(reset.user), password: reset.password }
   },
 } satisfies Handlers

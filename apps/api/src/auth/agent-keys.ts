@@ -37,6 +37,7 @@ export async function authenticateAgentKey(db: Db, request: Request): Promise<Ac
     .innerJoin(users, eq(agentKeys.ownerUserId, users.id))
     .where(and(eq(agentKeys.hashedKey, hashAgentKey(match[1]!)), isNull(agentKeys.revokedAt)))
   if (!row) throw new ApiError("unauthorized", "unknown or revoked agent key")
+  if (row.owner.deactivatedAt) throw new ApiError("unauthorized", "the key's owner is deactivated")
   // Best effort, at most once a minute per key.
   const stale = !row.key.lastUsedAt || Date.now() - row.key.lastUsedAt.getTime() > 60_000
   if (stale) {
