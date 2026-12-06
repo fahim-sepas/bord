@@ -156,6 +156,8 @@ export function AssigneePicker({
   showLabel?: boolean
 }) {
   const current = users.find((u) => u.id === value) ?? null
+  // Deactivated people can't be newly assigned, but an existing one still shows.
+  const selectable = users.filter((user) => !user.deactivatedAt || user.id === value)
   return (
     <DropdownMenu>
       <DropdownMenuTrigger
@@ -186,7 +188,7 @@ export function AssigneePicker({
               <UserCircleDashedIcon className="text-muted-foreground" />
               Unassigned
             </DropdownMenuRadioItem>
-            {users.map((user) => (
+            {selectable.map((user) => (
               <DropdownMenuRadioItem key={user.id} value={user.id} label={user.displayName}>
                 <UserAvatar user={user} size="xs" />
                 {user.displayName}

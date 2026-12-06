@@ -1,7 +1,7 @@
 "use client"
 
 import type { Issue, Task, TaskState } from "@bord/contracts"
-import { DotsThreeIcon, PlusIcon, QuestionIcon } from "@phosphor-icons/react"
+import { CheckIcon, DotsThreeIcon, PlusIcon, QuestionIcon, SealQuestionIcon } from "@phosphor-icons/react"
 import { cn } from "cn"
 import * as React from "react"
 
@@ -161,6 +161,7 @@ function TasksPanel({ issue }: { issue: Issue }) {
   const visible = showClosed ? sorted : openTasks
   const completed = tasks.filter((task) => task.state === "completed").length
   const pct = tasks.length === 0 ? 0 : (completed / tasks.length) * 100
+  const held = tasks.filter((task) => task.awaitingApproval)
 
   return (
     <section aria-labelledby={headingId} className="flex flex-col gap-2">
@@ -196,6 +197,26 @@ function TasksPanel({ issue }: { issue: Issue }) {
           </Button>
         )}
       </div>
+
+      {held.length > 0 ? (
+        <div
+          role="status"
+          className="flex items-start gap-2 rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2"
+        >
+          <SealQuestionIcon
+            className="mt-px size-3.5 shrink-0 text-amber-600 dark:text-amber-400"
+            aria-hidden
+          />
+          <p className="text-xs text-amber-900 dark:text-amber-100">
+            {held.length === 1
+              ? "1 task is waiting for a person to approve it."
+              : `${held.length} tasks are waiting for a person to approve them.`}{" "}
+            <span className="text-amber-800/80 dark:text-amber-200/80">
+              Agents can&apos;t start {held.length === 1 ? "it" : "them"} until approved.
+            </span>
+          </p>
+        </div>
+      ) : null}
 
       {creating && !tasksQuery.error ? (
         <CreateTaskForm
@@ -520,14 +541,24 @@ function TaskRow({
         <div className="flex shrink-0 flex-wrap items-center justify-end gap-1">
           {busy ? <Spinner className="size-3.5" /> : null}
           {task.awaitingApproval ? (
-            <Button
-              variant="outline"
-              size="xs"
-              disabled={busy}
-              onClick={() => void approveTask()}
-            >
-              Approve
-            </Button>
+            <>
+              <Button
+                size="xs"
+                disabled={busy}
+                onClick={() => void approveTask()}
+              >
+                <CheckIcon aria-hidden />
+                Approve
+              </Button>
+              <Button
+                variant="ghost"
+                size="xs"
+                disabled={busy}
+                onClick={() => setDialog("cancel")}
+              >
+                Reject
+              </Button>
+            </>
           ) : null}
           {state === "ready" && !task.awaitingApproval ? (
             <Button
