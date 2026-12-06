@@ -11,7 +11,7 @@ import { randomBytes } from "node:crypto"
 import type { ParsedBody } from "@bord/contracts"
 import { accounts, type Db, sessions, type UserRow, users } from "@bord/db"
 import { hashPassword } from "better-auth/crypto"
-import { and, eq, isNull } from "drizzle-orm"
+import { and, asc, eq, isNull } from "drizzle-orm"
 import type { Actor } from "../auth/types.ts"
 import { ApiError, forbidden, notFound } from "../http/errors.ts"
 
@@ -125,6 +125,7 @@ export async function updatePerson(
         .select({ id: users.id })
         .from(users)
         .where(and(eq(users.role, "admin"), isNull(users.deactivatedAt)))
+        .orderBy(asc(users.id))
         .for("update")
     }
     const [found] = await tx.select().from(users).where(userWhere(ref)).for("update")

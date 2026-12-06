@@ -308,7 +308,12 @@ export async function listPendingApprovals(deps: Deps, actor: Actor, query: Pars
         },
       }
     })
-    .sort((a, b) => Date.parse(a.task.createdAt) - Date.parse(b.task.createdAt))
+    // Ties broken by id only so pages are stable; ids are opaque, not an order.
+    .sort(
+      (a, b) =>
+        Date.parse(a.task.createdAt) - Date.parse(b.task.createdAt) ||
+        (a.task.id < b.task.id ? -1 : a.task.id > b.task.id ? 1 : 0)
+    )
 
   const limit = query.limit ?? 50
   const offset = decodeCursor(query.cursor)

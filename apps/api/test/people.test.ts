@@ -1,6 +1,7 @@
 import { accounts, agentKeys, sessions, users } from "@bord/db"
-import { and, eq, inArray, isNull } from "drizzle-orm"
+import { and, eq, inArray, isNull, ne } from "drizzle-orm"
 import { afterAll, beforeAll, describe, expect, it } from "vitest"
+import { eventStream } from "../src/services/events.ts"
 import { startApi, type TestApi } from "./harness.ts"
 
 /** Admin people routes: create/update/reset, the last-admin guard, deactivation. */
@@ -8,6 +9,8 @@ let api: TestApi
 let admin: Awaited<ReturnType<TestApi["user"]>>
 let member: Awaited<ReturnType<TestApi["user"]>>
 const usernames: string[] = []
+/** Admins this file demoted to start from a known state; restored afterwards. */
+let demoted: string[] = []
 
 function track(username: string) {
   usernames.push(username)
@@ -34,15 +37,19 @@ beforeAll(async () => {
   api = await startApi()
   // The last-admin guard counts every active admin in the install. Start from
   // one known admin so these tests don't depend on what other files left.
-  await api.db
-    .update(users)
-    .set({ role: "member" })
-    .where(and(eq(users.role, "admin"), isNull(users.deactivatedAt)))
+  demoted = (
+    await api.db
+      .update(users)
+      .set({ role: "member" })
+      .where(and(eq(users.role, "admin"), isNull(users.deactivatedAt)))
+      .returning({ id: users.id })
+  ).map((row) => row.id)
   admin = await api.user(track("peopleadmin"), "admin")
   member = await api.user(track("peoplemember"))
 })
 
 afterAll(async () => {
+  if (demoted.length) await api?.db.update(users).set({ role: "admin" }).where(inArray(users.id, demoted))
   if (usernames.length) await api?.db.delete(users).where(inArray(users.username, usernames))
   await api?.stop()
 })
@@ -277,5 +284,57 @@ describe("people with better-auth", () => {
     expect(
       (await post("/api/auth/sign-in/username", { username: "bapeopleuser", password: made.password })).status
     ).toBe(200)
+  })
+})
+
+describe("last-admin guard under concurrency", () => {
+  it("lets only one of two simultaneous demotions of the last two admins through", async () => {
+    // Exactly two active admins: `admin` plus a second one.
+    await api.db
+      .update(users)
+      .set({ role: "member" })
+      .where(and(eq(users.role, "admin"), isNull(users.deactivatedAt), ne(users.id, admin.id)))
+    const second = await create(track("pconcadmin"), "admin")
+    const before = await api.db
+      .select({ username: users.username })
+      .from(users)
+      .where(and(eq(users.role, "admin"), isNull(users.deactivatedAt)))
+    expect(before.map((u) => u.username).sort()).toEqual([admin.username, second.user.username].sort())
+    const results = await Promise.allSettled([
+      api.as(admin).users.update(admin.id, { role: "member" }),
+      api.as(admin).users.update(second.user.id, { role: "member" }),
+    ])
+    const ok = results.filter((r) => r.status === "fulfilled")
+    const refused = results.filter((r) => r.status === "rejected")
+    expect(ok).toHaveLength(1)
+    expect(refused).toHaveLength(1)
+    // 409 from the guard; 403 if the self-demotion landed first and the other
+    // request authenticated after it (no longer an admin). Either way: one left.
+    expect([403, 409]).toContain(((refused[0] as PromiseRejectedResult).reason as { status: number }).status)
+    const admins = await api.db
+      .select({ id: users.id })
+      .from(users)
+      .where(and(eq(users.role, "admin"), isNull(users.deactivatedAt)))
+    expect(admins).toHaveLength(1)
+    // Put `admin` back as an admin for anything after this.
+    if (admins[0]!.id !== admin.id) await api.db.update(users).set({ role: "admin" }).where(eq(users.id, admin.id))
+  })
+})
+
+describe("event streams", () => {
+  it("end when stillAllowed answers false on a heartbeat", async () => {
+    let allowed = true
+    const response = eventStream(api.db, { projectIds: null, issueId: null, types: null, userId: null }, 0, {
+      heartbeatMs: 20,
+      pollMs: 10_000,
+      stillAllowed: async () => allowed,
+    })
+    const reader = response.body!.getReader()
+    await reader.read() // ": connected"
+    allowed = false
+    const deadline = Date.now() + 2_000
+    let done = false
+    while (!done && Date.now() < deadline) done = (await reader.read()).done
+    expect(done).toBe(true)
   })
 })
