@@ -346,6 +346,7 @@ export function useInvalidateIssue(issueRef: string) {
     void client.invalidateQueries({ queryKey: keys.timeline(issueRef) })
     void client.invalidateQueries({ queryKey: keys.issue(issueRef) })
     void client.invalidateQueries({ queryKey: keys.issuesAll })
+    void client.invalidateQueries({ queryKey: keys.approvals })
   }, [client, issueRef])
 }
 
@@ -359,14 +360,15 @@ export function useApprovals(enabled = true) {
   })
 }
 
+/** Resolves once the approvals list has refetched, so a row can't be acted on twice. */
 function invalidateAfterApproval(client: QueryClient, issue: { id: string; key: string }) {
-  void client.invalidateQueries({ queryKey: keys.approvals })
   for (const ref of [issue.key, issue.id]) {
     void client.invalidateQueries({ queryKey: keys.tasks(ref) })
     void client.invalidateQueries({ queryKey: keys.timeline(ref) })
     void client.invalidateQueries({ queryKey: keys.issue(ref) })
   }
   void client.invalidateQueries({ queryKey: keys.issuesAll })
+  return client.invalidateQueries({ queryKey: keys.approvals })
 }
 
 /** Approve a task held by the gate; `issue` names the caches to refresh. */

@@ -200,7 +200,7 @@ function TasksPanel({ issue }: { issue: Issue }) {
 
       {held.length > 0 ? (
         <div
-          role="status"
+          role="note"
           className="flex items-start gap-2 rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2"
         >
           <SealQuestionIcon
@@ -556,7 +556,7 @@ function TaskRow({
                 disabled={busy}
                 onClick={() => setDialog("cancel")}
               >
-                Reject
+                Cancel
               </Button>
             </>
           ) : null}

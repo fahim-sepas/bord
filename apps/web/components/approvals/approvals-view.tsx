@@ -82,10 +82,14 @@ function ApprovalsView() {
   const projects = useProjects()
   const approve = useApproveTask()
   const cancel = useCancelTask()
-  const [cancelTarget, setCancelTarget] = React.useState<PendingApproval | null>(null)
+  const [cancelTarget, setCancelTarget] =
+    React.useState<PendingApproval | null>(null)
 
   const projectNames = React.useMemo(
-    () => new Map((projects.data ?? []).map((project) => [project.key, project.name])),
+    () =>
+      new Map(
+        (projects.data ?? []).map((project) => [project.key, project.name])
+      ),
     [projects.data]
   )
   const items = React.useMemo(() => approvals.data ?? [], [approvals.data])
@@ -94,34 +98,69 @@ function ApprovalsView() {
     [items, projectNames]
   )
 
-  function handleApprove(item: PendingApproval) {
-    approve.mutate(
-      { task: item.task.id, issue: { id: item.issue.id, key: item.issue.key } },
-      {
-        onSuccess: () => toast.success("Task approved"),
-        onError: (error) =>
-          toast.error("Couldn't approve the task", { description: errorMessage(error) }),
-      }
-    )
-  }
+  // Per-row pending state: one mutation object serves every row, so its
+  // `variables`/`isPending` only describe the latest call. A row stays busy
+  // until its request and the refetch that drops it both finish.
+  const [approving, setApproving] = React.useState<ReadonlySet<string>>(
+    new Set()
+  )
+  const [canceling, setCanceling] = React.useState<ReadonlySet<string>>(
+    new Set()
+  )
 
-  async function handleCancel(item: PendingApproval, reason: string) {
+  async function track(
+    setter: React.Dispatch<React.SetStateAction<ReadonlySet<string>>>,
+    id: string,
+    work: () => Promise<unknown>
+  ) {
+    setter((set) => new Set(set).add(id))
     try {
-      await cancel.mutateAsync({
-        task: item.task.id,
-        reason,
-        issue: { id: item.issue.id, key: item.issue.key },
+      await work()
+    } finally {
+      setter((set) => {
+        const next = new Set(set)
+        next.delete(id)
+        return next
       })
-      toast.success("Task canceled")
-      return true
-    } catch (error) {
-      toast.error("Couldn't cancel the task", { description: errorMessage(error) })
-      return false
     }
   }
 
-  const approvingId = approve.isPending ? approve.variables?.task : undefined
-  const cancelingId = cancel.isPending ? cancel.variables?.task : undefined
+  async function handleApprove(item: PendingApproval) {
+    if (approving.has(item.task.id)) return
+    await track(setApproving, item.task.id, async () => {
+      try {
+        await approve.mutateAsync({
+          task: item.task.id,
+          issue: { id: item.issue.id, key: item.issue.key },
+        })
+        toast.success("Task approved")
+      } catch (error) {
+        toast.error("Couldn't approve the task", {
+          description: errorMessage(error),
+        })
+      }
+    })
+  }
+
+  async function handleCancel(item: PendingApproval, reason: string) {
+    let ok = false
+    await track(setCanceling, item.task.id, async () => {
+      try {
+        await cancel.mutateAsync({
+          task: item.task.id,
+          reason,
+          issue: { id: item.issue.id, key: item.issue.key },
+        })
+        toast.success("Task canceled")
+        ok = true
+      } catch (error) {
+        toast.error("Couldn't cancel the task", {
+          description: errorMessage(error),
+        })
+      }
+    })
+    return ok
+  }
 
   return (
     <div className="flex h-full min-h-0 flex-col">
@@ -135,13 +174,17 @@ function ApprovalsView() {
         ) : null}
       </header>
       <p className="shrink-0 border-b px-4 py-2 text-xs text-muted-foreground md:px-6">
-        Agent-created tasks in projects with an approval gate wait here for a person to approve
-        or cancel them.
+        Agent-created tasks in projects with an approval gate wait here for a
+        person to approve or cancel them.
       </p>
 
       <div className="flex min-h-0 flex-1 flex-col overflow-y-auto">
         {approvals.isPending ? (
-          <div aria-busy aria-label="Loading approvals" className="flex flex-col">
+          <div
+            aria-busy
+            aria-label="Loading approvals"
+            className="flex flex-col"
+          >
             {SKELETON_ROWS.map((row) => (
               <div
                 key={row}
@@ -157,7 +200,11 @@ function ApprovalsView() {
             ))}
           </div>
         ) : approvals.isError ? (
-          <QueryError error={approvals.error} what="Approvals" className="m-4 md:m-6" />
+          <QueryError
+            error={approvals.error}
+            what="Approvals"
+            className="m-4 md:m-6"
+          />
         ) : items.length === 0 ? (
           <Empty className="m-4 flex-1 border md:m-6">
             <EmptyHeader>
@@ -166,21 +213,24 @@ function ApprovalsView() {
               </EmptyMedia>
               <EmptyTitle>Nothing awaiting approval</EmptyTitle>
               <EmptyDescription>
-                When an agent creates a task in a project with an approval gate, it shows up here
-                for a person to approve.
+                When an agent creates a task in a project with an approval gate,
+                it shows up here for a person to approve.
               </EmptyDescription>
             </EmptyHeader>
           </Empty>
         ) : (
           groups.map((group) => (
-            <section key={group.projectKey} aria-labelledby={`approvals-${group.projectKey}`}>
+            <section
+              key={group.projectKey}
+              aria-labelledby={`approvals-${group.projectKey}`}
+            >
               <h2
                 id={`approvals-${group.projectKey}`}
                 className="flex items-center gap-1.5 border-b bg-muted/40 px-4 py-1.5 text-[0.6875rem] font-medium tracking-wide text-muted-foreground uppercase md:px-6"
               >
                 <ProjectMark projectKey={group.projectKey} />
                 <span className="truncate">{group.projectName}</span>
-                <span className="font-normal tabular-nums normal-case tracking-normal">
+                <span className="font-normal tracking-normal normal-case tabular-nums">
                   {group.items.length}
                 </span>
               </h2>
@@ -189,9 +239,9 @@ function ApprovalsView() {
                   <ApprovalRow
                     key={item.task.id}
                     item={item}
-                    approving={approvingId === item.task.id}
-                    canceling={cancelingId === item.task.id}
-                    onApprove={() => handleApprove(item)}
+                    approving={approving.has(item.task.id)}
+                    canceling={canceling.has(item.task.id)}
+                    onApprove={() => void handleApprove(item)}
                     onCancel={() => setCancelTarget(item)}
                   />
                 ))}
@@ -244,12 +294,17 @@ function ApprovalRow({
             >
               {item.issue.key}
             </Link>
-            <Link href={issueHref} className="truncate font-medium hover:underline">
+            <Link
+              href={issueHref}
+              className="truncate font-medium hover:underline"
+            >
               {item.issue.title}
             </Link>
           </div>
           {expanded ? (
-            <Markdown className="mt-1 text-xs text-muted-foreground">{task.text}</Markdown>
+            <Markdown className="mt-1 text-xs text-muted-foreground">
+              {task.text}
+            </Markdown>
           ) : (
             <p className="mt-1 line-clamp-2 text-xs">{line}</p>
           )}
@@ -267,7 +322,12 @@ function ApprovalRow({
 
         <div className="flex shrink-0 items-center gap-1.5">
           {approving ? <Spinner className="size-3.5" /> : null}
-          <Button size="sm" disabled={busy} onClick={onApprove}>
+          <Button
+            size="sm"
+            disabled={busy}
+            aria-label={`Approve task: ${line}`}
+            onClick={onApprove}
+          >
             <CheckIcon aria-hidden />
             Approve
           </Button>
@@ -337,7 +397,8 @@ function CancelApprovalDialog({
         <DialogHeader>
           <DialogTitle>Cancel task</DialogTitle>
           <DialogDescription>
-            “{firstLine(item.task.text)}” won&apos;t run. The reason stays on the task.
+            “{firstLine(item.task.text)}” won&apos;t run. The reason stays on
+            the task.
           </DialogDescription>
         </DialogHeader>
         <form onSubmit={submit} className="flex flex-col gap-3">
@@ -363,7 +424,12 @@ function CancelApprovalDialog({
             >
               Keep task
             </Button>
-            <Button type="submit" size="sm" variant="destructive" disabled={disabled}>
+            <Button
+              type="submit"
+              size="sm"
+              variant="destructive"
+              disabled={disabled}
+            >
               {pending ? <Spinner className="size-3.5" /> : null}
               Cancel task
             </Button>
