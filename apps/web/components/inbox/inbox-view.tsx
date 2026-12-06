@@ -4,6 +4,7 @@ import type { InboxItem, InboxKind } from "@bord/contracts"
 import {
   ArrowsLeftRightIcon,
   ArrowBendUpLeftIcon,
+  ArrowRightIcon,
   AtIcon,
   BellIcon,
   ChatCircleIcon,
@@ -11,6 +12,7 @@ import {
   ChecksIcon,
   EnvelopeOpenIcon,
   EnvelopeSimpleIcon,
+  HourglassMediumIcon,
   QuestionIcon,
   TrayIcon,
   UserCirclePlusIcon,
@@ -39,7 +41,7 @@ import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group"
 import { errorMessage } from "@/lib/api"
 import { fullDateTime, timeAgo } from "@/lib/format"
 import { INBOX_KIND_LABEL } from "@/lib/meta"
-import { useInbox, useMarkInboxRead } from "@/lib/queries"
+import { useApprovals, useInbox, useMarkInboxRead } from "@/lib/queries"
 
 const DAY_FORMAT = new Intl.DateTimeFormat("en", { month: "short", day: "numeric" })
 const DAY_YEAR_FORMAT = new Intl.DateTimeFormat("en", {
@@ -210,6 +212,8 @@ function InboxView() {
   const [tab, setTab] = useState<"unread" | "all">("unread")
   const inbox = useInbox(tab === "unread")
   const markRead = useMarkInboxRead()
+  const approvals = useApprovals()
+  const approvalCount = approvals.data?.length ?? 0
 
   const setRead = useCallback<SetRead>(
     (body) => {
@@ -283,6 +287,25 @@ function InboxView() {
           </Button>
         </div>
       </header>
+
+      {approvalCount > 0 ? (
+        <div className="flex shrink-0 items-center gap-2 border-b border-amber-500/40 bg-amber-500/10 px-4 py-1.5 text-xs md:px-6">
+          <HourglassMediumIcon
+            className="size-3.5 shrink-0 text-amber-600 dark:text-amber-400"
+            aria-hidden
+          />
+          <span className="min-w-0 truncate text-amber-900 dark:text-amber-100">
+            {approvalCount} task{approvalCount === 1 ? "" : "s"} awaiting approval
+          </span>
+          <Link
+            href="/approvals"
+            className="ml-auto inline-flex shrink-0 items-center gap-0.5 rounded-sm font-medium text-amber-700 outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring/30 dark:text-amber-300"
+          >
+            Review
+            <ArrowRightIcon className="size-3" aria-hidden />
+          </Link>
+        </div>
+      ) : null}
 
       <div className="flex min-h-0 flex-1 flex-col overflow-y-auto">
         {inbox.isPending ? (

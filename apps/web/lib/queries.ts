@@ -12,6 +12,7 @@ import type {
   Issue,
   IssueListQuery,
   Page,
+  Project,
   RouteBody,
   UpdateIssue,
   User,
@@ -26,6 +27,8 @@ export const keys = {
   me: ["me"] as const,
   users: ["users"] as const,
   projects: ["projects"] as const,
+  /** Under `projects`, so invalidating that prefix refreshes both lists. */
+  archivedProjects: ["projects", "archived"] as const,
   project: (ref: string) => ["project", ref] as const,
   issuesAll: ["issues"] as const,
   issues: (query: IssueListQuery) => ["issues", query] as const,
@@ -40,6 +43,7 @@ export const keys = {
   agentKeysAll: ["agentKeys"] as const,
   webhooks: ["webhooks"] as const,
   activity: (filter: ActivityFilter) => ["activity", filter] as const,
+  approvals: ["approvals"] as const,
 }
 
 /** Follows `nextCursor` so a small team's whole list fits one query. */
@@ -98,6 +102,74 @@ export function useProject(ref: string) {
   return useQuery({
     queryKey: keys.project(ref),
     queryFn: ({ signal }) => api.projects.get(ref, { signal }),
+  })
+}
+
+export function useArchivedProjects(enabled = true) {
+  return useQuery({
+    queryKey: keys.archivedProjects,
+    queryFn: async ({ signal }) =>
+      (await api.projects.list({ archived: true }, { signal })).items,
+    enabled,
+  })
+}
+
+/** Admin. */
+export function useCreateProject() {
+  const client = useQueryClient()
+  return useMutation({
+    mutationFn: (body: RouteBody<"createProject">) => api.projects.create(body),
+    onSuccess: () => client.invalidateQueries({ queryKey: keys.projects }),
+  })
+}
+
+/** Admin: rename, describe, approval gate, archive/unarchive. */
+export function useUpdateProject() {
+  const client = useQueryClient()
+  return useMutation({
+    mutationFn: ({ project, patch }: { project: string; patch: RouteBody<"updateProject"> }) =>
+      api.projects.update(project, patch),
+    onSuccess: (project) => {
+      client.setQueryData(keys.project(project.key), project)
+      client.setQueryData(keys.project(project.id), project)
+      // Write it into both lists at once so switches don't flick back until the refetch.
+      for (const key of [keys.projects, keys.archivedProjects]) {
+        client.setQueryData<Project[]>(key, (list) =>
+          list?.map((p) => (p.id === project.id ? project : p))
+        )
+      }
+      void client.invalidateQueries({ queryKey: keys.issuesAll })
+      return client.invalidateQueries({ queryKey: keys.projects })
+    },
+  })
+}
+
+/** Admin. Answers the person's one-time password once. */
+export function useCreateUser() {
+  const client = useQueryClient()
+  return useMutation({
+    mutationFn: (body: RouteBody<"createUser">) => api.users.create(body),
+    onSuccess: () => client.invalidateQueries({ queryKey: keys.users }),
+  })
+}
+
+/** Admin: name, email, role, deactivate/reactivate. */
+export function useUpdateUser() {
+  const client = useQueryClient()
+  return useMutation({
+    mutationFn: ({ user, patch }: { user: string; patch: RouteBody<"updateUser"> }) =>
+      api.users.update(user, patch),
+    onSuccess: () => {
+      void client.invalidateQueries({ queryKey: keys.users })
+      void client.invalidateQueries({ queryKey: keys.me })
+    },
+  })
+}
+
+/** Admin. Answers the new one-time password once. */
+export function useResetUserPassword() {
+  return useMutation({
+    mutationFn: (user: string) => api.users.resetPassword(user),
   })
 }
 
@@ -281,7 +353,49 @@ export function useInvalidateIssue(issueRef: string) {
     void client.invalidateQueries({ queryKey: keys.timeline(issueRef) })
     void client.invalidateQueries({ queryKey: keys.issue(issueRef) })
     void client.invalidateQueries({ queryKey: keys.issuesAll })
+    void client.invalidateQueries({ queryKey: keys.approvals })
   }, [client, issueRef])
+}
+
+/** Tasks held by the approval gate across live projects (people only). */
+export function useApprovals(enabled = true) {
+  return useQuery({
+    queryKey: keys.approvals,
+    queryFn: async ({ signal }) =>
+      fetchAll((cursor) => api.approvals.list({ cursor, limit: 200 }, { signal }), 5),
+    enabled,
+  })
+}
+
+/** Resolves once the approvals list has refetched, so a row can't be acted on twice. */
+function invalidateAfterApproval(client: QueryClient, issue: { id: string; key: string }) {
+  for (const ref of [issue.key, issue.id]) {
+    void client.invalidateQueries({ queryKey: keys.tasks(ref) })
+    void client.invalidateQueries({ queryKey: keys.timeline(ref) })
+    void client.invalidateQueries({ queryKey: keys.issue(ref) })
+  }
+  void client.invalidateQueries({ queryKey: keys.issuesAll })
+  return client.invalidateQueries({ queryKey: keys.approvals })
+}
+
+/** Approve a task held by the gate; `issue` names the caches to refresh. */
+export function useApproveTask() {
+  const client = useQueryClient()
+  return useMutation({
+    mutationFn: ({ task }: { task: string; issue: { id: string; key: string } }) =>
+      api.tasks.approve(task),
+    onSettled: (_data, _error, { issue }) => invalidateAfterApproval(client, issue),
+  })
+}
+
+/** Cancel (call off) a task, e.g. one held by the gate that shouldn't run. */
+export function useCancelTask() {
+  const client = useQueryClient()
+  return useMutation({
+    mutationFn: ({ task, reason }: { task: string; reason: string; issue: { id: string; key: string } }) =>
+      api.tasks.cancel(task, { reason }),
+    onSettled: (_data, _error, { issue }) => invalidateAfterApproval(client, issue),
+  })
 }
 
 /** Every label seen on cached issues, for label pickers and filters. */

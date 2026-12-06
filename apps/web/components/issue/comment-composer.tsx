@@ -43,11 +43,13 @@ export function MentionTextarea({
 }) {
   const items = React.useMemo(
     () =>
-      users.map((u) => ({
-        value: u.username,
-        label: u.username,
-        keywords: [u.displayName],
-      })),
+      users
+        .filter((u) => !u.deactivatedAt)
+        .map((u) => ({
+          value: u.username,
+          label: u.username,
+          keywords: [u.displayName],
+        })),
     [users]
   )
   const byUsername = React.useMemo(() => new Map(users.map((u) => [u.username, u])), [users])

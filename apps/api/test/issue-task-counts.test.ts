@@ -23,7 +23,7 @@ afterAll(async () => {
 describe("issue taskCounts", () => {
   it("counts live tasks in both list and get, leaving canceled ones out", async () => {
     const issue = await api.as(alice).issues.create({ project: "CNT", title: "Show progress", state: "todo" })
-    expect(issue.taskCounts).toEqual({ total: 0, completed: 0, blocked: 0 })
+    expect(issue.taskCounts).toEqual({ total: 0, completed: 0, blocked: 0, awaitingApproval: 0 })
 
     const first = await api.as(alice).tasks.create(issue.key, { text: "First" })
     const second = await api.as(alice).tasks.create(issue.key, { text: "Second" })
@@ -37,7 +37,7 @@ describe("issue taskCounts", () => {
     })
     await api.as(alice).tasks.cancel(second.task.id, { reason: "not needed" })
 
-    const expected = { total: 2, completed: 1, blocked: 0 }
+    const expected = { total: 2, completed: 1, blocked: 0, awaitingApproval: 0 }
     expect((await api.as(alice).issues.get(issue.key)).taskCounts).toEqual(expected)
     expect((await api.as(alice).issues.get(issue.id)).taskCounts).toEqual(expected)
 
@@ -55,11 +55,11 @@ describe("issue taskCounts", () => {
       token: claim.token,
     })
 
-    expect((await api.as(alice).issues.get(issue.key)).taskCounts).toEqual({ total: 1, completed: 0, blocked: 1 })
+    expect((await api.as(alice).issues.get(issue.key)).taskCounts).toEqual({ total: 1, completed: 0, blocked: 1, awaitingApproval: 0 })
     const list = await api.as(alice).issues.list({ project: ["CNT"], sort: "created_asc" })
     expect(list.items.map((item) => [item.title, item.taskCounts])).toEqual([
-      ["Show progress", { total: 2, completed: 1, blocked: 0 }],
-      ["Blocked work", { total: 1, completed: 0, blocked: 1 }],
+      ["Show progress", { total: 2, completed: 1, blocked: 0, awaitingApproval: 0 }],
+      ["Blocked work", { total: 1, completed: 0, blocked: 1, awaitingApproval: 0 }],
     ])
   })
 

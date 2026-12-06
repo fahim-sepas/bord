@@ -5,7 +5,9 @@ import {
   FunnelIcon,
   GearIcon,
   MoonIcon,
+  PlusIcon,
   PulseIcon,
+  SealCheckIcon,
   SignOutIcon,
   SquaresFourIcon,
   SunIcon,
@@ -20,6 +22,7 @@ import * as React from "react"
 
 import { UserAvatar } from "@/components/common/actor"
 import { ProjectMark } from "@/components/issue/pickers"
+import { useAppCommands } from "@/components/shell/app-commands"
 import { Badge } from "@/components/ui/badge"
 import {
   DropdownMenu,
@@ -35,6 +38,7 @@ import {
   SidebarContent,
   SidebarFooter,
   SidebarGroup,
+  SidebarGroupAction,
   SidebarGroupContent,
   SidebarGroupLabel,
   SidebarHeader,
@@ -49,7 +53,7 @@ import {
 import { toast } from "@/components/ui/toast"
 import { errorMessage, isNotImplemented } from "@/lib/api"
 import { useAuthConfig, useSignOut } from "@/lib/auth"
-import { useDeleteSavedView, useInbox, useMe, useProjects, useSavedViews } from "@/lib/queries"
+import { useApprovals, useDeleteSavedView, useInbox, useMe, useProjects, useSavedViews } from "@/lib/queries"
 
 function NavLink({
   href,
@@ -82,11 +86,16 @@ function NavLink({
 export function AppSidebar() {
   const pathname = usePathname()
   const search = useSearchParams()
+  const { openNewProject } = useAppCommands()
+  const { data: me } = useMe()
   const { data: projects, isPending: projectsPending } = useProjects()
   const views = useSavedViews()
   const inbox = useInbox(true)
+  const approvals = useApprovals()
   const deleteView = useDeleteSavedView()
   const unread = inbox.data?.length ?? 0
+  const pendingApprovals = approvals.data?.length ?? 0
+  const isAdmin = me?.user.role === "admin"
   const layout = search.get("layout")
 
   return (
@@ -111,6 +120,20 @@ export function AppSidebar() {
             >
               Inbox
             </NavLink>
+            <NavLink
+              href="/approvals"
+              active={pathname === "/approvals"}
+              icon={<SealCheckIcon />}
+              badge={
+                pendingApprovals > 0 ? (
+                  <SidebarMenuBadge aria-label={`${pendingApprovals} waiting for approval`}>
+                    {pendingApprovals > 99 ? "99+" : pendingApprovals}
+                  </SidebarMenuBadge>
+                ) : null
+              }
+            >
+              Approvals
+            </NavLink>
             <NavLink href="/my-issues" active={pathname === "/my-issues"} icon={<UserCircleIcon />}>
               My issues
             </NavLink>
@@ -125,6 +148,11 @@ export function AppSidebar() {
 
         <SidebarGroup>
           <SidebarGroupLabel>Projects</SidebarGroupLabel>
+          {isAdmin ? (
+            <SidebarGroupAction aria-label="New project" title="New project" onClick={openNewProject}>
+              <PlusIcon />
+            </SidebarGroupAction>
+          ) : null}
           <SidebarGroupContent>
             <SidebarMenu>
               {projectsPending

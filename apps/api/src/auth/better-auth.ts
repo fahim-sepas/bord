@@ -114,6 +114,19 @@ export function createBetterAuth(config: Config, db: Db) {
           },
         },
       },
+      session: {
+        create: {
+          // A deactivated person has no session: refuse sign-in itself, not
+          // just our own authenticate() (which also checks the row).
+          async before(session) {
+            const [row] = await db
+              .select({ deactivatedAt: users.deactivatedAt })
+              .from(users)
+              .where(eq(users.id, session.userId))
+            if (row?.deactivatedAt) throw new APIError("FORBIDDEN", { message: "This account is deactivated" })
+          },
+        },
+      },
     },
   })
 }
@@ -156,6 +169,7 @@ export class BetterAuthProvider implements AuthProvider {
     })
     if (!session) return null
     const [user] = await this.#db.select().from(users).where(eq(users.id, session.user.id))
-    return user ? { kind: "user", user } : null
+    if (!user || user.deactivatedAt) return null
+    return { kind: "user", user }
   }
 }

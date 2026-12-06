@@ -109,6 +109,8 @@ interface AuthProvider {
   Sign-up is open in dev and closed in production unless `BORD_AUTH_ALLOW_SIGNUP=true`.
   **`pnpm user <username> [--name … --email … --role admin]`** creates a person or resets a
   password (random, printed once, or `--password-stdin`) and signs them out everywhere; it's how
+  the first admin gets in on a closed install. After that, admins manage people in the web
+  (**Settings → People**) or over the API (see "People and roles" below).
   the first admin gets in on a closed install.
 - Usernames follow the contract's `Username` (`^[a-z][a-z0-9_-]{0,31}$`, lowercased first) and
   are immutable; better-auth's `/update-user` is disabled (profile edits will be our own route).
@@ -140,6 +142,30 @@ that binds as the user against the directory, maps groups to `admin`/`member`, u
 `users` row (`external_id` = DN or uid) and an `accounts` row with `provider_id = 'ldap'`, then
 creates the session through `ctx.context.internalAdapter`. Sessions, the web's session handling
 and `Actor` stay as they are; only the login form's submit call changes. Agent keys are untouched.
+
+## People and roles (admin)
+
+Roles are global (`users.role`: `admin` | `member`); there's no per-project membership. Admin
+routes, all `access: "admin"` and served by `services/people.ts` (which `pnpm user` shares):
+
+- **`createUser`** `POST /api/v1/users` `{ username, displayName, email, role }` → 201
+  `{ user, password }`. The password is random, hashed with better-auth's `hashPassword`
+  (`better-auth/crypto`) into the `credential` account row, and returned **once**.
+- **`resetUserPassword`** `POST /api/v1/users/:user/reset-password` → `{ user, password }`: a
+  new one-time password, and every session of theirs is deleted (signed out everywhere).
+- **`updateUser`** `PATCH /api/v1/users/:user` `{ displayName?, email?, role?, deactivated? }`.
+  Any change that would leave **no active admin** (demoting or deactivating the last one,
+  yourself included) answers 409; the check locks the active admin rows in the transaction.
+  Admins can't deactivate themselves (403).
+- **Deactivation** sets `users.deactivated_at` (migration 0004) and deletes their sessions.
+  While it's set: better-auth refuses to create a session (`databaseHooks.session.create`),
+  `authenticate` ignores any session, mock auth and dev login refuse them, and
+  `authenticateAgentKey` refuses their keys (401); an open `/api/v1/events` stream ends at its
+  next heartbeat. Keys aren't revoked, so reactivating restores them. `User.deactivatedAt` is public: pickers leave deactivated people out, while
+  existing assignees and authors still render.
+
+An LDAP plugin later owns role and activation for directory users (groups → role; in neither
+group → can't sign in); these routes stay for local accounts.
 
 ## How identity reaches board
 
@@ -199,10 +225,14 @@ issue's tasks are task threads in the project's channel labelled `bord.issue=<is
 "Tasks of issue X" is `GET /tasks?channel=projects/api&label=bord.issue=<id>` on board — no
 index table needed. Task routes in our API proxy board's ops through the gateway as the caller
 (so claims, leases and ownership are board's). Completion requires a result note (our contract
-enforces `result` min length 1; board itself doesn't). Approval gate proposal: board's `waiting`
+enforces `result` min length 1; board itself doesn't). **Approval gate:** board's `waiting`
 state only means "a `needs` dependency isn't complete", so an agent-created task in a gated project
-should be created then `block`ed with `kind: "approval"` (board lets the owner hold an unclaimed
-task); `approveTask` unblocks it; `Task.awaitingApproval` = `blocked?.kind === "approval"`.
+(`requireAgentTaskApproval`) is created then `block`ed with `kind: "approval"` (board lets the
+owner hold an unclaimed task); `approveTask` (people only) unblocks it, `cancelTask` calls it off;
+`Task.awaitingApproval` = `blocked?.kind === "approval"`. **`listApprovals`**
+(`GET /api/v1/approvals[?project=]`, people only) reads each live project's channel once as the
+caller and returns the held tasks with their issue (`PendingApproval`), oldest first; the web's
+`/approvals` page and the sidebar count use it. `TaskCounts.awaitingApproval` badges issue rows.
 Issues carry `taskCounts` (`total`, `completed`, `blocked`) for list rows and cards without a
 task fetch: canceled tasks don't count toward `total`, effective states are used, and it is
 `null` when board can't be read. `listIssues` reads each project channel once and groups by

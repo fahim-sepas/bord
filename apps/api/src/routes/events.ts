@@ -1,9 +1,29 @@
-import { projects } from "@bord/db"
-import { inArray, or } from "drizzle-orm"
+import { agentKeys, type Db, projects, users } from "@bord/db"
+import { and, eq, inArray, isNull, or } from "drizzle-orm"
+import { type Actor, actorUser } from "../auth/types.ts"
 import type { Handlers } from "../http/router.ts"
 import { badRequest } from "../http/errors.ts"
 import { eventStream, type EventFilter, headCursor } from "../services/events.ts"
 import { findIssue } from "../services/issues.ts"
+
+/**
+ * Re-checked while a stream is open: auth runs once per request, so without
+ * this a person deactivated (or an agent key revoked) mid-stream keeps
+ * receiving events.
+ */
+async function stillAllowed(db: Db, actor: Actor): Promise<boolean> {
+  const [person] = await db
+    .select({ id: users.id })
+    .from(users)
+    .where(and(eq(users.id, actorUser(actor).id), isNull(users.deactivatedAt)))
+  if (!person) return false
+  if (actor.kind === "user") return true
+  const [key] = await db
+    .select({ id: agentKeys.id })
+    .from(agentKeys)
+    .where(and(eq(agentKeys.id, actor.agentKeyId), isNull(agentKeys.revokedAt)))
+  return Boolean(key)
+}
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
@@ -41,6 +61,9 @@ export const eventHandlers = {
       start = Number(resume)
     } else start = await headCursor(deps.db)
 
-    return eventStream(deps.db, filter, start, { signal: c.req.raw.signal })
+    return eventStream(deps.db, filter, start, {
+      signal: c.req.raw.signal,
+      stillAllowed: () => stillAllowed(deps.db, actor),
+    })
   },
 } satisfies Handlers

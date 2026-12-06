@@ -34,6 +34,18 @@ export function createBordClient(options: BordClientOptions = {}) {
       list: (init?: BordRequestInit) => request("listUsers", {}, init),
       get: (user: string, init?: BordRequestInit) =>
         request("getUser", { params: { user } }, init),
+      /** Admin. Answers the one-time password once. */
+      create: (body: RouteBody<"createUser">, init?: BordRequestInit) =>
+        request("createUser", { body }, init),
+      /** Admin: name, email, role, `deactivated`. */
+      update: (
+        user: string,
+        body: RouteBody<"updateUser">,
+        init?: BordRequestInit
+      ) => request("updateUser", { params: { user }, body }, init),
+      /** Admin. Answers the new one-time password once; signs them out everywhere. */
+      resetPassword: (user: string, init?: BordRequestInit) =>
+        request("resetUserPassword", { params: { user } }, init),
     },
 
     // ── projects ────────────────────────────────────────────────────────────
@@ -175,6 +187,13 @@ export function createBordClient(options: BordClientOptions = {}) {
         request("approveTask", { params: { task }, body: {} }, init),
     },
 
+    // ── approval gate ───────────────────────────────────────────────────────
+    approvals: {
+      /** Tasks held by the approval gate across live projects (people only). */
+      list: (query?: RouteQuery<"listApprovals">, init?: BordRequestInit) =>
+        request("listApprovals", { query }, init),
+    },
+
     // ── saved views ─────────────────────────────────────────────────────────
     views: {
       list: (init?: BordRequestInit) => request("listSavedViews", {}, init),
@@ -293,4 +312,8 @@ const covered = {
   updateWebhook: true,
   deleteWebhook: true,
   events: true,
+  createUser: true,
+  updateUser: true,
+  resetUserPassword: true,
+  listApprovals: true,
 } satisfies Record<RouteName, true>

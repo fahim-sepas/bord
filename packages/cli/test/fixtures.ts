@@ -5,6 +5,7 @@ import type {
   InboxItem,
   Issue,
   Me,
+  Project,
   Task,
   User,
 } from "@bord/contracts"
@@ -22,6 +23,7 @@ export const ronin: User = {
   email: "ronin@bord.local",
   role: "admin",
   avatarUrl: null,
+  deactivatedAt: null,
   createdAt: AT,
 }
 
@@ -32,6 +34,7 @@ export const alice: User = {
   email: "alice@bord.local",
   role: "member",
   avatarUrl: null,
+  deactivatedAt: null,
   createdAt: AT,
 }
 
@@ -55,6 +58,21 @@ export const agentActor: ActorRef = {
 
 export function me(): Me {
   return { actor, user: ronin, projectScope: null }
+}
+
+export function project(overrides: Partial<Project> = {}): Project {
+  return {
+    id: PROJECT_ID,
+    key: "API",
+    name: "API Gateway",
+    description: "The public api.",
+    requireAgentTaskApproval: false,
+    boardChannel: "projects/api",
+    archived: false,
+    createdAt: AT,
+    updatedAt: AT,
+    ...overrides,
+  }
 }
 
 export function issue(overrides: Partial<Issue> = {}): Issue {

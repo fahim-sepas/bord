@@ -60,12 +60,14 @@ export const IssueRef = z.string().min(1)
 /**
  * Progress over an issue's board tasks. `total` excludes canceled tasks;
  * `completed` and `blocked` count those effective states (a lapsed claim
- * counts as ready). `blocked` includes tasks held by the approval gate.
+ * counts as ready). `blocked` includes tasks held by the approval gate;
+ * `awaitingApproval` counts just those.
  */
 export const TaskCounts = z.object({
   total: z.number().int().nonnegative(),
   completed: z.number().int().nonnegative(),
   blocked: z.number().int().nonnegative(),
+  awaitingApproval: z.number().int().nonnegative(),
 })
 export type TaskCounts = z.infer<typeof TaskCounts>
 

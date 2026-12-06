@@ -129,13 +129,20 @@ export function eventHub(db: Db): EventHub {
 /**
  * The SSE response: `: connected`, then each matching event as
  * `id: <cursor>` / `event: <type>` / `data: <BordEvent>`, and `: ping` every
- * `heartbeatMs`. Ends when the client goes away.
+ * `heartbeatMs`. Ends when the client goes away, or when `stillAllowed`
+ * (checked on each heartbeat) answers false: a person deactivated mid-stream,
+ * or an agent key revoked, stops receiving events.
  */
 export function eventStream(
   db: Db,
   filter: EventFilter,
   start: number,
-  options: { signal?: AbortSignal; pollMs?: number; heartbeatMs?: number } = {}
+  options: {
+    signal?: AbortSignal
+    pollMs?: number
+    heartbeatMs?: number
+    stillAllowed?: () => Promise<boolean>
+  } = {}
 ): Response {
   const pollMs = options.pollMs ?? 2_000
   const heartbeatMs = options.heartbeatMs ?? 15_000
@@ -170,7 +177,14 @@ export function eventStream(
         pending = true
         wake?.()
       })
-      heartbeat = setInterval(() => send(": ping\n\n"), heartbeatMs)
+      const stillAllowed = options.stillAllowed
+      heartbeat = setInterval(() => {
+        if (!stillAllowed) return send(": ping\n\n")
+        void stillAllowed().then(
+          (ok) => (ok ? send(": ping\n\n") : stop()),
+          () => send(": ping\n\n") // a failed check isn't a refusal
+        )
+      }, heartbeatMs)
       send(`retry: 3000\n: connected\n\n`)
 
       void (async () => {

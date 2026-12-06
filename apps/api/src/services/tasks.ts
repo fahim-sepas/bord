@@ -23,13 +23,14 @@ import {
 } from "@bord/contracts"
 import { type Db, issues, projects } from "@bord/db"
 import type { Board, MessageView, TasksPage } from "@vercel/board"
-import { and, eq, type SQL } from "drizzle-orm"
+import { and, eq, inArray, isNull, type SQL } from "drizzle-orm"
 import type { Actor } from "../auth/types.ts"
 import type { BoardActorClient } from "../board/gateway.ts"
 import type { BoardService } from "../board/index.ts"
 import { ApiError, badRequest, forbidden, notFound } from "../http/errors.ts"
 import { resolveBoardActors } from "./actors.ts"
 import { applyDerivedState, type DerivedTrigger, recordEvent } from "./derived-state.ts"
+import { findProject } from "./projects.ts"
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 const KEY = /^([A-Z][A-Z0-9]{1,9})-([1-9][0-9]*)$/
@@ -170,7 +171,7 @@ export async function issueTaskMessages(
  */
 async function taskMessages(
   list: (query: TasksQuery) => Promise<TasksPage>,
-  filter: { channel: string; label: string[] }
+  filter: { channel: string; label: string[]; state?: string }
 ): Promise<MessageView[]> {
   const out: MessageView[] = []
   const limit = 200
@@ -179,7 +180,7 @@ async function taskMessages(
     const { tasks, cursor } = await list({
       channel: filter.channel,
       label: filter.label,
-      state: "all",
+      state: filter.state ?? "all",
       ...(after ? { after } : {}),
       limit,
     })
@@ -205,7 +206,7 @@ export async function taskCountsForIssues(
   const byChannel = new Map<string, { id: string; counts: TaskCounts }[]>()
   for (const issue of issues) {
     const group = byChannel.get(issue.channel) ?? []
-    group.push({ id: issue.id, counts: { total: 0, completed: 0, blocked: 0 } })
+    group.push({ id: issue.id, counts: { total: 0, completed: 0, blocked: 0, awaitingApproval: 0 } })
     byChannel.set(issue.channel, group)
   }
 
@@ -229,7 +230,10 @@ export async function taskCountsForIssues(
         if (state === "canceled") continue
         counters.total++
         if (state === "completed") counters.completed++
-        else if (state === "blocked") counters.blocked++
+        else if (state === "blocked") {
+          counters.blocked++
+          if (message.task!.blocked?.kind === TASK_APPROVAL_KIND) counters.awaitingApproval++
+        }
       }
       for (const { id, counts: value } of group) counts.set(id, value)
     } catch (error) {
@@ -238,6 +242,85 @@ export async function taskCountsForIssues(
     }
   }
   return counts
+}
+
+/**
+ * Tasks held by the approval gate, oldest first, across live projects. Each
+ * project channel is read once as the caller (board's `state=blocked`), then
+ * the issues are loaded in one query. A channel board can't read is skipped
+ * rather than failing the whole list.
+ */
+export async function listPendingApprovals(deps: Deps, actor: Actor, query: ParsedQuery<"listApprovals">) {
+  const projectRows = query.project
+    ? [await findProject(deps.db, actor, query.project)]
+    : await deps.db.select().from(projects).where(isNull(projects.archivedAt))
+  const liveProjects = projectRows.filter((project) => project.archivedAt === null)
+
+  const client = deps.board.gateway.as(actor)
+  const messages: MessageView[] = []
+  for (const project of liveProjects) {
+    try {
+      messages.push(
+        ...(await taskMessages((q) => client.tasks.list(q), {
+          channel: project.boardChannel,
+          label: [],
+          state: "blocked",
+        }))
+      )
+    } catch (error) {
+      console.error(`listPendingApprovals: couldn't read tasks in ${project.boardChannel}`, error)
+    }
+  }
+
+  const held = messages.filter(
+    (message) =>
+      taskIssueId(message) !== null &&
+      message.task!.state === "blocked" &&
+      message.task!.blocked?.kind === TASK_APPROVAL_KIND
+  )
+  if (held.length === 0) return { items: [], nextCursor: null }
+
+  const issueIds = [...new Set(held.map((message) => taskIssueId(message)!))]
+  const rows = await deps.db
+    .select({ issue: issues, project: projects })
+    .from(issues)
+    .innerJoin(projects, eq(issues.projectId, projects.id))
+    .where(inArray(issues.id, issueIds))
+  const byId = new Map(rows.map((row) => [row.issue.id, row]))
+
+  // An issue archived (or deleted) after the board read isn't worth showing.
+  const live = held.filter((message) => {
+    const row = byId.get(taskIssueId(message)!)
+    return row !== undefined && row.issue.archivedAt === null && row.project.archivedAt === null
+  })
+  const tasks = await toTasks(deps.db, live)
+  const items = tasks
+    .map((task) => {
+      const row = byId.get(task.issueId)!
+      return {
+        task,
+        issue: {
+          id: row.issue.id,
+          key: issueKey(row.project.key, row.issue.number),
+          title: row.issue.title,
+          projectId: row.project.id,
+          projectKey: row.project.key,
+        },
+      }
+    })
+    // Ties broken by id only so pages are stable; ids are opaque, not an order.
+    .sort(
+      (a, b) =>
+        Date.parse(a.task.createdAt) - Date.parse(b.task.createdAt) ||
+        (a.task.id < b.task.id ? -1 : a.task.id > b.task.id ? 1 : 0)
+    )
+
+  const limit = query.limit ?? 50
+  const offset = decodeCursor(query.cursor)
+  return {
+    items: items.slice(offset, offset + limit),
+    nextCursor: items.length > offset + limit ? encodeCursor(offset + limit) : null,
+  }
 }
 
 /** Board reads and writes as board's own code (`board:client`): for system work only. */

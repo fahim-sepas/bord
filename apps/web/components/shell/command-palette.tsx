@@ -1,16 +1,19 @@
 "use client"
 
 import {
+  FolderIcon,
   FunnelIcon,
   GearIcon,
   KanbanIcon,
   MoonIcon,
   PlusIcon,
   PulseIcon,
+  SealCheckIcon,
   SignOutIcon,
   SquaresFourIcon,
   TrayIcon,
   UserCircleIcon,
+  UsersIcon,
 } from "@phosphor-icons/react"
 import { useRouter } from "next/navigation"
 import { useTheme } from "next-themes"
@@ -18,6 +21,7 @@ import * as React from "react"
 
 import { StateIcon } from "@/components/common/state-icon"
 import { ProjectMark } from "@/components/issue/pickers"
+import { useAppCommands } from "@/components/shell/app-commands"
 import {
   Command,
   CommandDialog,
@@ -29,7 +33,7 @@ import {
   CommandShortcut,
 } from "@/components/ui/command"
 import { useSignOut } from "@/lib/auth"
-import { useIssues, useProjects, useSavedViews } from "@/lib/queries"
+import { useIssues, useMe, useProjects, useSavedViews } from "@/lib/queries"
 
 export function CommandPalette({
   open,
@@ -42,24 +46,33 @@ export function CommandPalette({
 }) {
   const router = useRouter()
   const signOut = useSignOut()
+  const { openNewProject } = useAppCommands()
   const { resolvedTheme, setTheme } = useTheme()
+  const { data: me } = useMe()
   const { data: projects = [] } = useProjects()
   const { data: views = [] } = useSavedViews()
   const { data: issues = [] } = useIssues({})
   const [query, setQuery] = React.useState("")
+  const isAdmin = me?.user.role === "admin"
 
   const go = (href: string) => () => router.push(href)
   const actions = new Map<string, () => void>([
     ["new-issue", onNewIssue],
     ["inbox", go("/inbox")],
+    ["approvals", go("/approvals")],
     ["my-issues", go("/my-issues")],
     ["all-issues", go("/")],
     ["activity", go("/activity")],
     ["settings", go("/settings")],
+    ["projects-settings", go("/settings/projects")],
     ["theme", () => setTheme(resolvedTheme === "dark" ? "light" : "dark")],
     ["logout", () => void signOut()],
     ["search", go(`/?q=${encodeURIComponent(query.trim())}`)],
   ])
+  if (isAdmin) {
+    actions.set("new-project", openNewProject)
+    actions.set("people-settings", go("/settings/people"))
+  }
 
   const trimmed = query.trim().toLowerCase()
   const matchingIssues = trimmed
@@ -121,6 +134,12 @@ export function CommandPalette({
               Create new issue
               <CommandShortcut>C</CommandShortcut>
             </CommandItem>
+            {isAdmin ? (
+              <CommandItem value="new-project" label="Create new project" keywords={["project", "create"]}>
+                <PlusIcon />
+                Create new project
+              </CommandItem>
+            ) : null}
             {trimmed ? (
               <CommandItem value="search" label={`Search issues for ${query}`} keywords={[query]}>
                 <FunnelIcon />
@@ -143,6 +162,10 @@ export function CommandPalette({
               Inbox
               <CommandShortcut>G I</CommandShortcut>
             </CommandItem>
+            <CommandItem value="approvals" label="Approvals" keywords={["approve", "gate", "tasks"]}>
+              <SealCheckIcon />
+              Approvals
+            </CommandItem>
             <CommandItem value="my-issues" label="My issues">
               <UserCircleIcon />
               My issues
@@ -162,6 +185,24 @@ export function CommandPalette({
               <GearIcon />
               Settings
             </CommandItem>
+            <CommandItem
+              value="projects-settings"
+              label="Project settings"
+              keywords={["projects", "archive", "approval gate"]}
+            >
+              <FolderIcon />
+              Project settings
+            </CommandItem>
+            {isAdmin ? (
+              <CommandItem
+                value="people-settings"
+                label="People settings"
+                keywords={["people", "users", "members", "admins", "roles"]}
+              >
+                <UsersIcon />
+                People settings
+              </CommandItem>
+            ) : null}
           </CommandGroup>
           {projects.length ? (
             <CommandGroup heading="Projects">

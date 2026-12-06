@@ -32,6 +32,7 @@ import {
 } from "./projects.ts"
 import { AddRelation, IssueRelation } from "./relations.ts"
 import {
+  ApprovalListQuery,
   ApproveTask,
   BlockTask,
   CancelTask,
@@ -46,13 +47,14 @@ import {
   RenewTask,
   Task,
   TaskListQuery,
+  PendingApproval,
   TaskRef,
   TaskWait,
   UnblockTask,
   WaitTaskQuery,
 } from "./tasks.ts"
 import { TimelineEntry, TimelineQuery } from "./timeline.ts"
-import { Me, User } from "./users.ts"
+import { CreateUser, Me, UpdateUser, User, UserPassword } from "./users.ts"
 import { CreateSavedView, SavedView, UpdateSavedView } from "./views.ts"
 import {
   CreatedWebhook,
@@ -97,6 +99,8 @@ function route<const R extends RouteDef>(def: R): R {
 const issueParams = z.object({ issue: IssueRef })
 const taskParams = z.object({ task: TaskRef })
 const projectParams = z.object({ project: ProjectRef })
+/** A person's id or username. */
+const userParams = z.object({ user: z.string().min(1) })
 const idParam = <K extends string>(key: K) =>
   z.object({ [key]: Id } as { [P in K]: typeof Id })
 
@@ -185,8 +189,34 @@ export const routes = {
     path: "/api/v1/users/:user",
     access: "any",
     summary: "One person, by id or username",
-    params: z.object({ user: z.string().min(1) }),
+    params: userParams,
     response: User,
+  }),
+  createUser: route({
+    method: "POST",
+    path: "/api/v1/users",
+    access: "admin",
+    summary: "Add a person; their one-time password is returned once",
+    body: CreateUser,
+    response: UserPassword,
+    status: 201,
+  }),
+  updateUser: route({
+    method: "PATCH",
+    path: "/api/v1/users/:user",
+    access: "admin",
+    summary: "Rename, change role, deactivate or reactivate a person (never leaving no admin)",
+    params: userParams,
+    body: UpdateUser,
+    response: User,
+  }),
+  resetUserPassword: route({
+    method: "POST",
+    path: "/api/v1/users/:user/reset-password",
+    access: "admin",
+    summary: "New one-time password (returned once); signs the person out everywhere",
+    params: userParams,
+    response: UserPassword,
   }),
 
   // ── projects ────────────────────────────────────────────────────────────
@@ -454,6 +484,14 @@ export const routes = {
     params: taskParams,
     body: CancelTask,
     response: Task,
+  }),
+  listApprovals: route({
+    method: "GET",
+    path: "/api/v1/approvals",
+    access: "person",
+    summary: "Tasks held by the approval gate across live projects, oldest first",
+    query: ApprovalListQuery,
+    response: Page(PendingApproval),
   }),
   approveTask: route({
     method: "POST",

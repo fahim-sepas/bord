@@ -190,19 +190,24 @@ export function FilterMenu({
                   Unassigned
                 </DropdownMenuCheckboxItem>
                 <DropdownMenuSeparator />
-                {users.map((user) => (
-                  <DropdownMenuCheckboxItem
-                    key={user.id}
-                    value={`assignee:${user.id}`}
-                    label={user.displayName}
-                    checked={!!filter.assignee?.includes(user.id)}
-                    closeOnSelect={false}
-                    onCheckedChange={(on) => set("assignee", user.id, on)}
-                  >
-                    <UserAvatar user={user} size="xs" />
-                    {user.displayName}
-                  </DropdownMenuCheckboxItem>
-                ))}
+                {users
+                  .filter(
+                    (user) =>
+                      !user.deactivatedAt || !!filter.assignee?.includes(user.id)
+                  )
+                  .map((user) => (
+                    <DropdownMenuCheckboxItem
+                      key={user.id}
+                      value={`assignee:${user.id}`}
+                      label={user.displayName}
+                      checked={!!filter.assignee?.includes(user.id)}
+                      closeOnSelect={false}
+                      onCheckedChange={(on) => set("assignee", user.id, on)}
+                    >
+                      <UserAvatar user={user} size="xs" />
+                      {user.displayName}
+                    </DropdownMenuCheckboxItem>
+                  ))}
               </DropdownMenuSubContent>
             </DropdownMenuSub>
           ) : null}

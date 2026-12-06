@@ -1,7 +1,7 @@
 "use client"
 
 import type { Issue, User } from "@bord/contracts"
-import { CalendarBlankIcon, QuestionIcon } from "@phosphor-icons/react"
+import { CalendarBlankIcon, QuestionIcon, SealQuestionIcon } from "@phosphor-icons/react"
 import { cn } from "cn"
 import Link from "next/link"
 
@@ -25,6 +25,28 @@ export function NeedsInputBadge({ className }: { className?: string }) {
     >
       <QuestionIcon weight="bold" className="size-3" aria-hidden />
       Needs input
+    </span>
+  )
+}
+
+export function AwaitingApprovalBadge({
+  count,
+  className,
+}: {
+  count: number
+  className?: string
+}) {
+  if (count <= 0) return null
+  return (
+    <span
+      title={`${count} task${count === 1 ? "" : "s"} awaiting approval`}
+      className={cn(
+        "inline-flex h-5 shrink-0 items-center gap-1 rounded-full bg-amber-500/15 px-1.5 text-[0.625rem] font-semibold text-amber-700 dark:text-amber-300",
+        className
+      )}
+    >
+      <SealQuestionIcon weight="bold" className="size-3" aria-hidden />
+      {count} to approve
     </span>
   )
 }
@@ -151,6 +173,12 @@ export function IssueRow({ issue, users }: { issue: Issue; users: User[] }) {
         {issue.title}
       </Link>
       {issue.needsInput ? <NeedsInputBadge className="relative z-0" /> : null}
+      {issue.taskCounts?.awaitingApproval ? (
+        <AwaitingApprovalBadge
+          count={issue.taskCounts.awaitingApproval}
+          className="relative z-0"
+        />
+      ) : null}
       <div className="hidden shrink-0 items-center gap-1 md:flex">
         {issue.labels.slice(0, 2).map((label) => (
           <LabelChip key={label} label={label} />

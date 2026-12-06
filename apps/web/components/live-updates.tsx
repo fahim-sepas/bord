@@ -25,6 +25,8 @@ function apply(client: QueryClient, event: BordEvent) {
       invalidate(keys.issuesAll)
       invalidate(["issue"])
       invalidate(["timeline"])
+      // The approvals list shows issue titles and drops archived issues.
+      if (event.type !== "issue.created") invalidate(keys.approvals)
       break
     case "relation.changed":
       invalidate(["relations"])
@@ -37,6 +39,7 @@ function apply(client: QueryClient, event: BordEvent) {
       invalidate(["timeline"])
       invalidate(["issue"])
       invalidate(keys.issuesAll)
+      invalidate(keys.approvals)
       break
     case "inbox.changed":
       invalidate(keys.inboxAll)
@@ -44,6 +47,8 @@ function apply(client: QueryClient, event: BordEvent) {
     case "project.changed":
       invalidate(keys.projects)
       invalidate(["project"])
+      // Archiving a project drops its held tasks from the approvals list.
+      invalidate(keys.approvals)
       break
   }
 }
