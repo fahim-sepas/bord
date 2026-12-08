@@ -1,7 +1,8 @@
 "use client"
 
-import type { User } from "@bord/contracts"
-import { cn } from "cn"
+import type { Issue, User } from "@bord/contracts"
+import { CommandIcon, HashIcon } from "@phosphor-icons/react"
+import { useQueryClient } from "@tanstack/react-query"
 import {
   TriggerMenu,
   TriggerMenuContent,
@@ -10,17 +11,59 @@ import {
   TriggerMenuItem,
   TriggerMenuList,
   TriggerMenuStatus,
+  type TriggerDefinition,
   type TriggerMenuDataItem,
 } from "@ui-sdk/react/trigger-menu"
+import { cn } from "cn"
 import * as React from "react"
 
 import { UserAvatar } from "@/components/common/actor"
+import { StateIcon } from "@/components/common/state-icon"
 import { Button } from "@/components/ui/button"
 import { Kbd } from "@/components/ui/kbd"
+import { keys } from "@/lib/queries"
+
+type SlashTemplate = {
+  value: string
+  label: string
+  hint: string
+  snippet: string
+}
+
+const SLASH_TEMPLATES: SlashTemplate[] = [
+  {
+    value: "handoff",
+    label: "handoff",
+    hint: "Agent handoff brief",
+    snippet: "**Goal:** \n**Constraints:** \n**Verify with:** ",
+  },
+  {
+    value: "criteria",
+    label: "criteria",
+    hint: "Acceptance checklist",
+    snippet: "**Acceptance criteria:**\n- [ ] \n- [ ] ",
+  },
+  {
+    value: "decision",
+    label: "decision",
+    hint: "Human decision record",
+    snippet: "**Decision:** \n**Rationale:** \n**Proceed with:** ",
+  },
+  {
+    value: "verify",
+    label: "verify",
+    hint: "Proof & verification",
+    snippet: "**Commit:** \n**Tests:** \n**Notes:** ",
+  },
+]
+
+const TEMPLATE_BY_VALUE = new Map(SLASH_TEMPLATES.map((t) => [t.value, t]))
 
 /**
- * A markdown textarea where `@` suggests people. Mentions insert `@username`,
- * which the api turns into inbox items.
+ * Rich markdown textarea powered by ui-sdk TriggerMenu:
+ * - `@` suggests teammates
+ * - `#` suggests cached issues (`#API-12`)
+ * - `/` inserts structured human-agent collaboration templates
  */
 export function MentionTextarea({
   value,
@@ -41,12 +84,14 @@ export function MentionTextarea({
   className?: string
   autoFocus?: boolean
 }) {
-  const items = React.useMemo(
+  const client = useQueryClient()
+
+  const userItems = React.useMemo(
     () =>
       users
         .filter((u) => !u.deactivatedAt)
         .map((u) => ({
-          value: u.username,
+          value: `user:${u.username}`,
           label: u.username,
           keywords: [u.displayName],
         })),
@@ -54,10 +99,60 @@ export function MentionTextarea({
   )
   const byUsername = React.useMemo(() => new Map(users.map((u) => [u.username, u])), [users])
 
+  const cachedIssues = React.useMemo(() => {
+    const map = new Map<string, Issue>()
+    for (const [, list] of client.getQueriesData<Issue[]>({ queryKey: keys.issuesAll })) {
+      for (const issue of list ?? []) map.set(issue.key, issue)
+    }
+    return map
+  }, [client])
+
+  const issueItems = React.useMemo(
+    () =>
+      [...cachedIssues.values()].slice(0, 60).map((issue) => ({
+        value: `issue:${issue.key}`,
+        label: issue.key,
+        keywords: [issue.title],
+      })),
+    [cachedIssues]
+  )
+
+  const slashItems = React.useMemo(
+    () =>
+      SLASH_TEMPLATES.map((t) => ({
+        value: `slash:${t.value}`,
+        label: t.label,
+        keywords: [t.hint],
+      })),
+    []
+  )
+
+  const triggers = React.useMemo<TriggerDefinition[]>(
+    () => [
+      {
+        char: "@",
+        items: userItems,
+        insert: (item) => `@${String(item.label)} `,
+      },
+      {
+        char: "#",
+        items: issueItems,
+        insert: (item) => `${String(item.label)} `,
+      },
+      {
+        char: "/",
+        items: slashItems,
+        insert: (item) => {
+          const key = String(item.value).replace(/^slash:/, "")
+          return TEMPLATE_BY_VALUE.get(key)?.snippet ?? `/${item.label} `
+        },
+      },
+    ],
+    [issueItems, slashItems, userItems]
+  )
+
   return (
-    <TriggerMenu
-      triggers={[{ char: "@", items, insert: (item) => `@${item.value} ` }]}
-    >
+    <TriggerMenu triggers={triggers}>
       <TriggerMenuInput
         aria-label={label}
         placeholder={placeholder}
@@ -78,22 +173,63 @@ export function MentionTextarea({
       <span className="sr-only">
         <TriggerMenuStatus />
       </span>
-      <TriggerMenuContent className="max-h-60 w-56 overflow-y-auto rounded-lg bg-popover p-1 text-xs text-popover-foreground shadow-md ring-1 ring-foreground/10">
-        <TriggerMenuEmpty className="px-2 py-1.5 text-muted-foreground">No one found</TriggerMenuEmpty>
+      <TriggerMenuContent className="max-h-64 w-72 overflow-y-auto rounded-lg bg-popover p-1 text-xs text-popover-foreground shadow-md ring-1 ring-foreground/10">
+        <TriggerMenuEmpty className="px-2 py-1.5 text-muted-foreground">No matches</TriggerMenuEmpty>
         <TriggerMenuList>
           {(state) =>
             (state.items as TriggerMenuDataItem[]).map((item) => {
-              const user = byUsername.get(String(item.value))
+              const raw = String(item.value)
+              if (raw.startsWith("user:")) {
+                const username = raw.slice(5)
+                const user = byUsername.get(username)
+                return (
+                  <TriggerMenuItem
+                    key={raw}
+                    value={item.value}
+                    label={item.label}
+                    className="flex min-h-7 cursor-default items-center gap-2 rounded-md px-2 py-1 data-[highlighted]:bg-accent data-[highlighted]:text-accent-foreground"
+                  >
+                    {user ? <UserAvatar user={user} size="xs" /> : null}
+                    <span className="truncate font-medium">{user?.displayName ?? item.label}</span>
+                    <span className="ml-auto text-muted-foreground">@{username}</span>
+                  </TriggerMenuItem>
+                )
+              }
+              if (raw.startsWith("issue:")) {
+                const key = raw.slice(6)
+                const issue = cachedIssues.get(key)
+                return (
+                  <TriggerMenuItem
+                    key={raw}
+                    value={item.value}
+                    label={item.label}
+                    className="flex min-h-7 cursor-default items-center gap-2 rounded-md px-2 py-1 data-[highlighted]:bg-accent data-[highlighted]:text-accent-foreground"
+                  >
+                    {issue ? (
+                      <StateIcon state={issue.state} className="size-3.5 shrink-0" />
+                    ) : (
+                      <HashIcon className="size-3.5 shrink-0 text-muted-foreground" />
+                    )}
+                    <span className="shrink-0 font-mono text-[0.6875rem] text-muted-foreground">
+                      {key}
+                    </span>
+                    <span className="truncate">{issue?.title ?? key}</span>
+                  </TriggerMenuItem>
+                )
+              }
+              const template = TEMPLATE_BY_VALUE.get(raw.replace(/^slash:/, ""))
               return (
                 <TriggerMenuItem
-                  key={String(item.value)}
+                  key={raw}
                   value={item.value}
                   label={item.label}
                   className="flex min-h-7 cursor-default items-center gap-2 rounded-md px-2 py-1 data-[highlighted]:bg-accent data-[highlighted]:text-accent-foreground"
                 >
-                  {user ? <UserAvatar user={user} size="xs" /> : null}
-                  <span className="font-medium">{user?.displayName ?? item.label}</span>
-                  <span className="text-muted-foreground">@{String(item.value)}</span>
+                  <CommandIcon className="size-3.5 shrink-0 text-violet-500" aria-hidden />
+                  <span className="font-mono font-medium">/{item.label}</span>
+                  {template ? (
+                    <span className="ml-auto truncate text-muted-foreground">{template.hint}</span>
+                  ) : null}
                 </TriggerMenuItem>
               )
             })
@@ -126,7 +262,7 @@ export function CommentComposer({
       await onSubmit(body.trim())
       setBody("")
     } catch {
-      // The caller toasts; keep the draft so nothing is lost.
+      // Caller toasts; keep draft intact.
     }
   }
 
@@ -144,11 +280,13 @@ export function CommentComposer({
         users={users}
         onSubmit={() => void send()}
         label="Comment"
-        placeholder="Leave a comment… Markdown and @mentions work."
+        placeholder="Leave a comment… Type @ to mention, # to link issues, / for templates."
       />
       <div className="flex items-center justify-between gap-2 border-t px-2 py-1.5">
         <p className="truncate px-1 text-[0.6875rem] text-muted-foreground">
-          {disabled && disabledReason ? disabledReason : "Agents and teammates see this in the thread."}
+          {disabled && disabledReason
+            ? disabledReason
+            : "@mention · #issue · /templates — agents and teammates see this."}
         </p>
         <Button type="submit" size="sm" disabled={!canSend}>
           {pending ? "Sending…" : "Comment"}

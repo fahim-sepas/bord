@@ -10,6 +10,7 @@ import type {
   Me,
   Page,
   Project,
+  Pulse,
   RenewedTask,
   Task,
   TaskWait,
@@ -276,4 +277,29 @@ export function renderInbox(page: Page<InboxItem>): string {
     const unread = item.readAt ? "" : "[unread] "
     return `${unread}${item.kind} ${item.issueKey} ${item.issueTitle} — ${shorten(item.summary)} (${item.createdAt})`
   })
+}
+
+export function renderPulse(pulse: Pulse): string {
+  const s = pulse.summary
+  const lines = [
+    `Pulse (${pulse.generatedAt}): ${s.activeLeases} active leases · ${s.readyTasks} ready · ${s.blockedQuestions} questions · ${s.awaitingApproval} approvals · ${s.readyReview} in review · ${s.failedTasks} failed · autonomy ${s.autonomyPercent}%`,
+  ]
+  if (pulse.readyQueue.length > 0) {
+    lines.push("Highest-leverage ready tasks:")
+    for (const item of pulse.readyQueue.slice(0, 10)) {
+      const unlock = item.downstreamCount > 0 ? ` (unlocks ${item.downstreamCount})` : ""
+      lines.push(
+        `- ${item.issue.key} task ${item.task.id}${unlock}: ${shorten(item.task.text, 160)}`
+      )
+    }
+  }
+  if (pulse.attention.length > 0) {
+    lines.push("Needs human attention:")
+    for (const item of pulse.attention.slice(0, 10)) {
+      lines.push(
+        `- [${item.kind}] ${item.issue.key} ${item.issue.title}${item.leverage > 0 ? ` (leverage ${item.leverage})` : ""}`
+      )
+    }
+  }
+  return lines.join("\n")
 }

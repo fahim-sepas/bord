@@ -46,6 +46,8 @@ export const keys = {
   webhooks: ["webhooks"] as const,
   activity: (filter: ActivityFilter) => ["activity", filter] as const,
   approvals: ["approvals"] as const,
+  pulseAll: ["pulse"] as const,
+  pulse: (project?: string) => ["pulse", project ?? "all"] as const,
 }
 
 /** Follows `nextCursor` so a small team's whole list fits one query. */
@@ -334,6 +336,123 @@ export function useCreateIssue() {
   })
 }
 
+/** Prefetches an issue and its tasks/timeline/relations on hover or focus for instant opens. */
+/** How long a pointer must rest on an issue before its details are prefetched. */
+const PREFETCH_INTENT_MS = 180
+
+/** One timer for the whole page, so hovering a new row cancels the last row's prefetch. */
+let prefetchTimer: ReturnType<typeof setTimeout> | undefined
+
+/**
+ * Prefetch an issue with its tasks and timeline. Hover calls are debounced
+ * page-wide: sweeping the pointer down a list only prefetches the issue it
+ * settles on, not every row it crosses. Pass `{ now: true }` for explicit
+ * intent (keyboard focus, the next item in a queue).
+ */
+export function usePrefetchIssue() {
+  const client = useQueryClient()
+  return React.useCallback(
+    (ref: string, issue?: Issue, options?: { now?: boolean }) => {
+      if (issue) {
+        client.setQueryData(keys.issue(issue.key), (prev) => prev ?? issue)
+        client.setQueryData(keys.issue(issue.id), (prev) => prev ?? issue)
+      }
+      if (options?.now) {
+        prefetchIssueDetails(client, ref)
+        return
+      }
+      clearTimeout(prefetchTimer)
+      prefetchTimer = setTimeout(() => prefetchIssueDetails(client, ref), PREFETCH_INTENT_MS)
+    },
+    [client]
+  )
+}
+
+function prefetchIssueDetails(client: QueryClient, ref: string) {
+      void client.prefetchQuery({
+        queryKey: keys.issue(ref),
+        queryFn: ({ signal }) => api.issues.get(ref, { signal }),
+        staleTime: 15_000,
+      })
+      void client.prefetchQuery({
+        queryKey: keys.tasks(ref),
+        queryFn: ({ signal }) =>
+          fetchAll((cursor) => api.tasks.list(ref, { cursor, limit: 200 }, { signal })),
+        staleTime: 10_000,
+      })
+      void client.prefetchQuery({
+        queryKey: keys.timeline(ref),
+        queryFn: ({ signal }) =>
+          fetchAll((cursor) => api.timeline.get(ref, { cursor, limit: 200 }, { signal })),
+        staleTime: 10_000,
+      })
+}
+
+export function useBulkUpdateIssues() {
+  const client = useQueryClient()
+  return useMutation({
+    mutationFn: async ({ issues: targets, patch }: { issues: Issue[]; patch: UpdateIssue }) => {
+      const results = await Promise.allSettled(
+        targets.map((issue) => api.issues.update(issue.id, patch))
+      )
+      const succeeded: Issue[] = []
+      const failed: { issue: Issue; error: unknown }[] = []
+      results.forEach((res, idx) => {
+        if (res.status === "fulfilled") succeeded.push(res.value)
+        else failed.push({ issue: targets[idx]!, error: res.reason })
+      })
+      return { succeeded, failed }
+    },
+    onMutate: async ({ issues: targets, patch }) => {
+      await client.cancelQueries({ queryKey: keys.issuesAll })
+      const snapshot = client.getQueriesData({ queryKey: keys.issuesAll })
+      for (const issue of targets) patchIssueInCache(client, issue, patch)
+      return { snapshot }
+    },
+    onSuccess: ({ succeeded, failed }) => {
+      for (const issue of succeeded) writeIssueToCache(client, issue)
+      // The optimistic patch was written to every target; refetch the ones the
+      // server refused so their pages and drawers stop showing the patch.
+      for (const { issue } of failed) {
+        void client.invalidateQueries({ queryKey: keys.issue(issue.key) })
+        void client.invalidateQueries({ queryKey: keys.issue(issue.id) })
+      }
+      void client.invalidateQueries({ queryKey: keys.pulseAll })
+    },
+    onError: (_error, _vars, context) => {
+      if (!context) return
+      for (const [key, data] of context.snapshot) client.setQueryData(key, data)
+    },
+    onSettled: () => {
+      void client.invalidateQueries({ queryKey: keys.issuesAll })
+      void client.invalidateQueries({ queryKey: keys.pulseAll })
+    },
+  })
+}
+
+export function useBulkArchiveIssues() {
+  const client = useQueryClient()
+  return useMutation({
+    mutationFn: async ({ issues: targets, archived }: { issues: Issue[]; archived: boolean }) => {
+      const results = await Promise.allSettled(
+        targets.map((issue) => api.issues.archive(issue.id, { archived }))
+      )
+      const succeeded: Issue[] = []
+      const failed: { issue: Issue; error: unknown }[] = []
+      results.forEach((res, idx) => {
+        if (res.status === "fulfilled") succeeded.push(res.value)
+        else failed.push({ issue: targets[idx]!, error: res.reason })
+      })
+      return { succeeded, failed }
+    },
+    onSuccess: ({ succeeded }) => {
+      for (const issue of succeeded) writeIssueToCache(client, issue)
+      void client.invalidateQueries({ queryKey: keys.issuesAll })
+      void client.invalidateQueries({ queryKey: keys.pulseAll })
+    },
+  })
+}
+
 export function useArchiveIssue() {
   const client = useQueryClient()
   return useMutation({
@@ -427,7 +546,19 @@ export function useInvalidateIssue(issueRef: string) {
     void client.invalidateQueries({ queryKey: keys.issue(issueRef) })
     void client.invalidateQueries({ queryKey: keys.issuesAll })
     void client.invalidateQueries({ queryKey: keys.approvals })
+    void client.invalidateQueries({ queryKey: keys.pulseAll })
   }, [client, issueRef])
+}
+
+/** Single-roundtrip human-agent pulse: attention queue, active leases, ready queue, health. */
+export function usePulse(project?: string, enabled = true) {
+  return useQuery({
+    queryKey: keys.pulse(project),
+    queryFn: ({ signal }) => api.pulse.get(project ? { project } : {}, { signal }),
+    enabled,
+    staleTime: 10_000,
+    refetchInterval: 30_000,
+  })
 }
 
 /** Tasks held by the approval gate across live projects (people only). */
@@ -448,6 +579,7 @@ function invalidateAfterApproval(client: QueryClient, issue: { id: string; key: 
     void client.invalidateQueries({ queryKey: keys.issue(ref) })
   }
   void client.invalidateQueries({ queryKey: keys.issuesAll })
+  void client.invalidateQueries({ queryKey: keys.pulseAll })
   return client.invalidateQueries({ queryKey: keys.approvals })
 }
 
@@ -471,18 +603,40 @@ export function useCancelTask() {
   })
 }
 
-/** Every label seen on cached issues, for label pickers and filters. */
+/**
+ * Every label seen across already-cached issues without triggering a full-list
+ * fetch on single-issue pages.
+ */
 export function useKnownLabels() {
   const client = useQueryClient()
-  const { data } = useIssues({})
-  return React.useMemo(() => {
+  const collect = React.useCallback(() => {
     const labels = new Set<string>()
-    for (const issue of data ?? []) issue.labels.forEach((l) => labels.add(l))
     for (const [, list] of client.getQueriesData<Issue[]>({ queryKey: keys.issuesAll })) {
       list?.forEach((issue) => issue.labels.forEach((l) => labels.add(l)))
     }
+    for (const [, issue] of client.getQueriesData<Issue>({ queryKey: ["issue"] })) {
+      issue?.labels.forEach((l) => labels.add(l))
+    }
     return Array.from(labels).sort()
-  }, [client, data])
+  }, [client])
+
+  const [labels, setLabels] = React.useState<string[]>(collect)
+
+  React.useEffect(() => {
+    const sync = () => {
+      const next = collect()
+      setLabels((prev) =>
+        prev.length === next.length && prev.every((v, i) => v === next[i]) ? prev : next
+      )
+    }
+    sync()
+    return client.getQueryCache().subscribe((event) => {
+      const root = event.query.queryKey[0]
+      if (root === "issues" || root === "issue") sync()
+    })
+  }, [client, collect])
+
+  return labels
 }
 
 // ── activity ───────────────────────────────────────────────────────────────

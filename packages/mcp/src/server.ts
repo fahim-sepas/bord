@@ -14,6 +14,7 @@ import {
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js"
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js"
 import { z } from "zod"
+import { appToolMeta, registerBordApps } from "./apps.ts"
 import { readConfig, type BordMcpConfig } from "./config.ts"
 import {
   renderClaimedTask,
@@ -25,6 +26,7 @@ import {
   renderMe,
   renderProject,
   renderProjects,
+  renderPulse,
   renderRenewedTask,
   renderTask,
   renderTaskWait,
@@ -174,6 +176,8 @@ export type BordMcpServerOptions = {
   client: BordClient
   /** Echoed by `whoami`; defaults to the client's origin when known. */
   baseUrl?: string
+  /** bord web app origin, for "Open in bord" links in the MCP App views. */
+  webUrl?: string
 }
 
 /**
@@ -184,6 +188,7 @@ export function createBordMcpServer(options: BordMcpServerOptions): McpServer {
   const { client } = options
   const baseUrl = options.baseUrl ?? ""
   const server = new McpServer(SERVER_INFO, { instructions: INSTRUCTIONS })
+  registerBordApps(server, options.webUrl ?? baseUrl)
 
   // ── identity ─────────────────────────────────────────────────────────────
   server.registerTool(
@@ -299,6 +304,7 @@ export function createBordMcpServer(options: BordMcpServerOptions): McpServer {
           .describe("How many tasks to include. Default 50."),
       },
       annotations: { readOnlyHint: true },
+      ...appToolMeta("issue"),
     },
     ({ issue, taskLimit }) =>
       run(
@@ -486,6 +492,7 @@ export function createBordMcpServer(options: BordMcpServerOptions): McpServer {
         cursor: z.string().optional().describe("Opaque cursor from a previous page."),
       },
       annotations: { readOnlyHint: true },
+      ...appToolMeta("tasks"),
     },
     ({ issue, state, limit, cursor }) =>
       run(
@@ -771,6 +778,27 @@ export function createBordMcpServer(options: BordMcpServerOptions): McpServer {
       )
   )
 
+  // ── pulse ────────────────────────────────────────────────────────────────
+  server.registerTool(
+    "get_pulse",
+    {
+      title: "Get live fleet pulse",
+      description:
+        "Inspect live human-agent pulse across projects: highest-leverage ready tasks to claim, active agent leases, blocked questions, pending approvals, and issues ready for human review.",
+      inputSchema: {
+        project: z
+          .string()
+          .min(1)
+          .optional()
+          .describe("Optional project key or id to scope the pulse."),
+      },
+      annotations: { readOnlyHint: true },
+      ...appToolMeta("pulse"),
+    },
+    ({ project }) =>
+      run(() => client.pulse.get(project ? { project } : {}), renderPulse)
+  )
+
   return server
 }
 
@@ -781,7 +809,11 @@ export function createBordMcpServerFromEnv(
   const config = readConfig(env)
   const client = createBordClient({ baseUrl: config.baseUrl, agentKey: config.agentKey })
   return {
-    server: createBordMcpServer({ client, baseUrl: config.baseUrl }),
+    server: createBordMcpServer({
+      client,
+      baseUrl: config.baseUrl,
+      webUrl: config.webUrl,
+    }),
     config,
   }
 }

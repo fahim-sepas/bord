@@ -1,13 +1,17 @@
 "use client"
 
 import {
+  CrosshairIcon,
   FolderIcon,
   FunnelIcon,
   GearIcon,
   KanbanIcon,
+  KeyboardIcon,
   MoonIcon,
   PlusIcon,
   PulseIcon,
+  RobotIcon,
+  RowsIcon,
   SealCheckIcon,
   SignOutIcon,
   SquaresFourIcon,
@@ -15,6 +19,7 @@ import {
   UserCircleIcon,
   UsersIcon,
 } from "@phosphor-icons/react"
+import { usePreference } from "@ui-sdk/react/preferences"
 import { useRouter } from "next/navigation"
 import { useTheme } from "next-themes"
 import * as React from "react"
@@ -33,21 +38,25 @@ import {
   CommandShortcut,
 } from "@/components/ui/command"
 import { useSignOut } from "@/lib/auth"
+import { densityPreference } from "@/lib/preferences"
 import { useIssues, useMe, useProjects, useSavedViews } from "@/lib/queries"
 
 export function CommandPalette({
   open,
   onOpenChange,
   onNewIssue,
+  onShowShortcuts,
 }: {
   open: boolean
   onOpenChange: (open: boolean) => void
   onNewIssue: () => void
+  onShowShortcuts?: () => void
 }) {
   const router = useRouter()
   const signOut = useSignOut()
   const { openNewProject } = useAppCommands()
   const { resolvedTheme, setTheme } = useTheme()
+  const { value: density } = usePreference(densityPreference)
   const { data: me } = useMe()
   const { data: projects = [] } = useProjects()
   const { data: views = [] } = useSavedViews()
@@ -58,6 +67,8 @@ export function CommandPalette({
   const go = (href: string) => () => router.push(href)
   const actions = new Map<string, () => void>([
     ["new-issue", onNewIssue],
+    ["focus", go("/focus")],
+    ["agents", go("/agents")],
     ["inbox", go("/inbox")],
     ["approvals", go("/approvals")],
     ["my-issues", go("/my-issues")],
@@ -66,6 +77,11 @@ export function CommandPalette({
     ["settings", go("/settings")],
     ["projects-settings", go("/settings/projects")],
     ["theme", () => setTheme(resolvedTheme === "dark" ? "light" : "dark")],
+    [
+      "density",
+      () => densityPreference.set(density === "compact" ? "comfortable" : "compact"),
+    ],
+    ["shortcuts", () => onShowShortcuts?.()],
     ["logout", () => void signOut()],
     ["search", go(`/?q=${encodeURIComponent(query.trim())}`)],
   ])
@@ -151,12 +167,47 @@ export function CommandPalette({
               Toggle dark mode
               <CommandShortcut>D</CommandShortcut>
             </CommandItem>
+            <CommandItem
+              value="density"
+              label="Toggle compact density"
+              keywords={["density", "compact", "comfortable", "rows"]}
+            >
+              <RowsIcon />
+              {density === "compact" ? "Switch to comfortable density" : "Switch to compact density"}
+            </CommandItem>
+            <CommandItem
+              value="shortcuts"
+              label="Keyboard shortcuts"
+              keywords={["keys", "help", "hotkeys"]}
+            >
+              <KeyboardIcon />
+              Keyboard shortcuts
+              <CommandShortcut>?</CommandShortcut>
+            </CommandItem>
             <CommandItem value="logout" label="Sign out" keywords={["logout", "switch user"]}>
               <SignOutIcon />
               Sign out / switch user
             </CommandItem>
           </CommandGroup>
           <CommandGroup heading="Go to">
+            <CommandItem
+              value="focus"
+              label="Focus Mode"
+              keywords={["triage", "decisions", "unblock", "questions", "review"]}
+            >
+              <CrosshairIcon />
+              Focus Mode
+              <CommandShortcut>G F</CommandShortcut>
+            </CommandItem>
+            <CommandItem
+              value="agents"
+              label="Agent Fleet"
+              keywords={["fleet", "leases", "pulse", "mission control"]}
+            >
+              <RobotIcon />
+              Agent Fleet
+              <CommandShortcut>G G</CommandShortcut>
+            </CommandItem>
             <CommandItem value="inbox" label="Inbox">
               <TrayIcon />
               Inbox

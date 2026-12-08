@@ -1,6 +1,6 @@
 "use client"
 
-import { BordEventType, routes, type BordEvent } from "@bord/contracts"
+import { BordEventType, routes, type BordEvent, type Issue } from "@bord/contracts"
 import { useQueryClient, type QueryClient } from "@tanstack/react-query"
 import * as React from "react"
 
@@ -14,51 +14,137 @@ export function useLiveStatus() {
   return React.useContext(LiveStatusContext)
 }
 
-function apply(client: QueryClient, event: BordEvent) {
-  const invalidate = (queryKey: readonly unknown[]) =>
-    void client.invalidateQueries({ queryKey })
+function issueKeysFor(client: QueryClient, issueId: string): string[] {
+  const refs = [issueId]
+  const cached = client.getQueryData<Issue>(keys.issue(issueId))
+  if (cached?.key) {
+    refs.push(cached.key)
+    return refs
+  }
+  // Pages opened by key cache the issue under ["issue", key]; find ours by id.
+  for (const [, issue] of client.getQueriesData<Issue>({ queryKey: ["issue"] })) {
+    if (issue?.id === issueId && issue.key) {
+      refs.push(issue.key)
+      return refs
+    }
+  }
+  for (const [, list] of client.getQueriesData<Issue[]>({ queryKey: keys.issuesAll })) {
+    const found = list?.find((i) => i.id === issueId)
+    if (found) {
+      refs.push(found.key)
+      return refs
+    }
+  }
+  return refs
+}
+
+type PendingFlush = {
+  prefixes: Set<string>
+  issueIds: Set<string>
+  issueTasks: Set<string>
+  issueTimelines: Set<string>
+  issueRelations: Set<string>
+}
+
+function createPending(): PendingFlush {
+  return {
+    prefixes: new Set(),
+    issueIds: new Set(),
+    issueTasks: new Set(),
+    issueTimelines: new Set(),
+    issueRelations: new Set(),
+  }
+}
+
+function record(pending: PendingFlush, event: BordEvent) {
   switch (event.type) {
     case "issue.created":
     case "issue.updated":
     case "issue.archived":
     case "issue.deleted":
-      invalidate(keys.issuesAll)
-      invalidate(["issue"])
-      invalidate(["timeline"])
-      // The approvals list shows issue titles and drops archived issues.
-      if (event.type !== "issue.created") invalidate(keys.approvals)
+      pending.prefixes.add("issues")
+      pending.prefixes.add("pulse")
+      if (event.issueId) {
+        pending.issueIds.add(event.issueId)
+        pending.issueTimelines.add(event.issueId)
+      } else {
+        pending.prefixes.add("issue")
+        pending.prefixes.add("timeline")
+      }
+      if (event.type !== "issue.created") pending.prefixes.add("approvals")
       break
     case "relation.changed":
-      invalidate(["relations"])
+      if (event.issueId) pending.issueRelations.add(event.issueId)
+      else pending.prefixes.add("relations")
       break
     case "comment.created":
-      invalidate(["timeline"])
+      if (event.issueId) pending.issueTimelines.add(event.issueId)
+      else pending.prefixes.add("timeline")
       break
     case "task.changed":
-      invalidate(["tasks"])
-      invalidate(["timeline"])
-      invalidate(["issue"])
-      invalidate(keys.issuesAll)
-      invalidate(keys.approvals)
+      pending.prefixes.add("issues")
+      pending.prefixes.add("approvals")
+      pending.prefixes.add("pulse")
+      if (event.issueId) {
+        pending.issueIds.add(event.issueId)
+        pending.issueTasks.add(event.issueId)
+        pending.issueTimelines.add(event.issueId)
+      } else {
+        pending.prefixes.add("tasks")
+        pending.prefixes.add("timeline")
+        pending.prefixes.add("issue")
+      }
       break
     case "inbox.changed":
-      invalidate(keys.inboxAll)
+      pending.prefixes.add("inbox")
       break
     case "project.changed":
-      invalidate(keys.projects)
-      invalidate(["project"])
-      // Archiving a project drops its held tasks from the approvals list.
-      invalidate(keys.approvals)
+      pending.prefixes.add("projects")
+      pending.prefixes.add("project")
+      pending.prefixes.add("approvals")
+      pending.prefixes.add("pulse")
       break
   }
 }
 
-/**
- * One SSE connection for the whole app. Events only say what changed, so each
- * one invalidates the queries that show it. EventSource resumes with
- * Last-Event-ID by itself; when the server refuses outright (a 501 before the
- * route ships, or a 401) it closes for good, so we retry slowly.
- */
+/** Pulse is a whole-board read: refresh it at most this often however busy the fleet is. */
+const PULSE_MIN_INTERVAL_MS = 5_000
+
+function flushPending(client: QueryClient, pending: PendingFlush) {
+  for (const prefix of pending.prefixes) {
+    if (prefix === "pulse") continue // throttled separately
+    void client.invalidateQueries({ queryKey: [prefix] })
+  }
+  if (!pending.prefixes.has("issue")) {
+    for (const id of pending.issueIds) {
+      for (const ref of issueKeysFor(client, id)) {
+        void client.invalidateQueries({ queryKey: keys.issue(ref) })
+      }
+    }
+  }
+  if (!pending.prefixes.has("tasks")) {
+    for (const id of pending.issueTasks) {
+      for (const ref of issueKeysFor(client, id)) {
+        void client.invalidateQueries({ queryKey: keys.tasks(ref) })
+      }
+    }
+  }
+  if (!pending.prefixes.has("timeline")) {
+    for (const id of pending.issueTimelines) {
+      for (const ref of issueKeysFor(client, id)) {
+        void client.invalidateQueries({ queryKey: keys.timeline(ref) })
+      }
+    }
+  }
+  if (!pending.prefixes.has("relations")) {
+    for (const id of pending.issueRelations) {
+      for (const ref of issueKeysFor(client, id)) {
+        void client.invalidateQueries({ queryKey: keys.relations(ref) })
+      }
+    }
+  }
+}
+
 export function LiveUpdates({ children }: { children: React.ReactNode }) {
   const client = useQueryClient()
   const [status, setStatus] = React.useState<LiveStatus>("connecting")
@@ -66,13 +152,38 @@ export function LiveUpdates({ children }: { children: React.ReactNode }) {
   React.useEffect(() => {
     let source: EventSource | null = null
     let retry: ReturnType<typeof setTimeout> | undefined
+    let flushTimer: ReturnType<typeof setTimeout> | undefined
+    let pulseTimer: ReturnType<typeof setTimeout> | undefined
+    let lastPulse = 0
+    let pending = createPending()
     let disposed = false
+
+    const schedulePulse = () => {
+      if (pulseTimer) return
+      const wait = Math.max(0, lastPulse + PULSE_MIN_INTERVAL_MS - Date.now())
+      pulseTimer = setTimeout(() => {
+        pulseTimer = undefined
+        lastPulse = Date.now()
+        void client.invalidateQueries({ queryKey: keys.pulseAll })
+      }, wait)
+    }
+
+    const scheduleFlush = () => {
+      flushTimer ??= setTimeout(() => {
+        flushTimer = undefined
+        const batch = pending
+        pending = createPending()
+        if (batch.prefixes.has("pulse")) schedulePulse()
+        flushPending(client, batch)
+      }, 150)
+    }
 
     const onEvent = (message: MessageEvent<string>) => {
       try {
-        apply(client, JSON.parse(message.data) as BordEvent)
+        record(pending, JSON.parse(message.data) as BordEvent)
+        scheduleFlush()
       } catch {
-        // A malformed event: the next refetch catches up anyway.
+        // Malformed frames are ignored; reconnect catches up.
       }
     }
 
@@ -81,7 +192,6 @@ export function LiveUpdates({ children }: { children: React.ReactNode }) {
       source = new EventSource(routes.events.path)
       source.onopen = () => {
         setStatus((previous) => {
-          // Back after a gap: anything may have changed meanwhile.
           if (previous !== "live" && previous !== "connecting") void client.invalidateQueries()
           return "live"
         })
@@ -104,6 +214,8 @@ export function LiveUpdates({ children }: { children: React.ReactNode }) {
     return () => {
       disposed = true
       clearTimeout(retry)
+      clearTimeout(flushTimer)
+      clearTimeout(pulseTimer)
       source?.close()
     }
   }, [client])

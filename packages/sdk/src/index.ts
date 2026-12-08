@@ -192,11 +192,16 @@ export function createBordClient(options: BordClientOptions = {}) {
         request("approveTask", { params: { task }, body: {} }, init),
     },
 
-    // ── approval gate ───────────────────────────────────────────────────────
+    // ── approval gate & pulse ───────────────────────────────────────────────
     approvals: {
       /** Tasks held by the approval gate across live projects (people only). */
       list: (query?: RouteQuery<"listApprovals">, init?: BordRequestInit) =>
         request("listApprovals", { query }, init),
+    },
+    pulse: {
+      /** Live human-agent pulse: ranked attention queue, active agent fleet, and ready tasks. */
+      get: (query?: RouteQuery<"getPulse">, init?: BordRequestInit) =>
+        request("getPulse", { query }, init),
     },
 
     // ── saved views ─────────────────────────────────────────────────────────
@@ -322,4 +327,5 @@ const covered = {
   updateUser: true,
   resetUserPassword: true,
   listApprovals: true,
+  getPulse: true,
 } satisfies Record<RouteName, true>

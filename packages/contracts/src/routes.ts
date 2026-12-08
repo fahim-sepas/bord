@@ -31,6 +31,7 @@ import {
   ProjectRef,
   UpdateProject,
 } from "./projects.ts"
+import { Pulse, PulseQuery } from "./pulse.ts"
 import { AddRelation, IssueRelation } from "./relations.ts"
 import {
   ApprovalListQuery,
@@ -502,6 +503,15 @@ export const routes = {
     summary: "Tasks held by the approval gate across live projects, oldest first",
     query: ApprovalListQuery,
     response: Page(PendingApproval),
+  }),
+  getPulse: route({
+    method: "GET",
+    path: "/api/v1/pulse",
+    access: "any",
+    summary:
+      "Live human-agent collaboration pulse: attention queue, active agent leases, ready queue, and health summary",
+    query: PulseQuery,
+    response: Pulse,
   }),
   approveTask: route({
     method: "POST",

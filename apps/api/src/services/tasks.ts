@@ -165,6 +165,13 @@ export async function issueTaskMessages(
   return messages.filter((message) => taskIssueId(message) === issue.id)
 }
 
+export async function listChannelTaskMessages(
+  list: (query: TasksQuery) => Promise<TasksPage>,
+  filter: { channel: string; label: string[]; state?: string }
+): Promise<MessageView[]> {
+  return taskMessages(list, filter)
+}
+
 /**
  * A channel's tasks, oldest first, in every state, paged in memory. One call
  * per page: callers that need a page of issues use it once per channel.

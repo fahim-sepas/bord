@@ -129,3 +129,13 @@
     @apply font-sans;
     }
 }
+
+html[data-density="compact"] [data-issue-row] {
+  height: 1.875rem;
+}
+
+html[data-density="compact"] [data-slot="waterfall-row-header"],
+html[data-density="compact"] [data-slot="waterfall-cell"],
+html[data-density="compact"] [data-slot="waterfall-bar"] {
+  padding-block: 0.25rem;
+}

@@ -10,6 +10,7 @@ an **agent key**, so the agent acts as its owner (for example, **claude via roni
 - [Register with Claude Code](#register-with-claude-code)
 - [Register with other MCP clients](#register-with-other-mcp-clients)
 - [Tools](#tools)
+- [Interactive views (MCP Apps)](#interactive-views-mcp-apps)
 - [Errors](#errors)
 - [Development](#development)
 
@@ -33,6 +34,7 @@ do that. The server tells the agent this in the relevant tool descriptions.
 | --- | --- | --- | --- |
 | `BORD_AGENT_KEY` | yes | — | A bord agent key (`bord_ak_…`). A human creates it in bord; it names the agent and its owner, and may be scoped to one project. |
 | `BORD_URL` | no | `http://localhost:4000` | bord API origin. |
+| `BORD_WEB_URL` | no | `http://localhost:3000` beside the dev api, else `BORD_URL` | bord web app origin, for the "Open in bord" links in the interactive views. The web app proxies `/api`, so a deployed `BORD_URL` is usually the web origin already. |
 
 A fresh dev stack prints a key when seeding:
 
@@ -110,10 +112,33 @@ The server speaks MCP on **stdout**; logs go to stderr.
 | `wait_for_task` | `tasks.wait` | Blocks until the task's state changes (a person answered and unblocked it), up to `timeout_seconds` (default 300); returns the latest replies in its thread. |
 | `unblock_task` | `tasks.unblock` | Answers a blocked task (posted in its thread) and unblocks it. Usually a person's move. |
 | `list_inbox` | `inbox.list` | The owner's inbox (an agent reads its owner's). |
+| `get_pulse` | `pulse.get` | Highest-leverage ready tasks, active leases, and what waits on a person. |
 
 Claim tokens are secrets: they are returned once by `claim_task` (or `create_task` with
 `claim: true`) and required by renew/release/complete/fail/block. Tools return compact text
 plus the raw JSON (and `structuredContent` for object results).
+
+## Interactive views (MCP Apps)
+
+`get_pulse`, `get_issue` and `list_tasks` also carry an [MCP Apps](https://github.com/modelcontextprotocol/ext-apps)
+view (`_meta.ui.resourceUri`). Hosts that support MCP Apps (T3 Code, Claude, VS Code, …) render
+it as an interactive card below the tool call; other hosts ignore the metadata and use the text.
+
+| Tool | View | What a person can do in it |
+| --- | --- | --- |
+| `get_pulse` | `ui://bord/pulse.html` | See the work waiting on them, ranked by how much it unblocks; answer an agent's question and unblock its task; ask the agent in the thread to retry a failed task, make requested changes, or pick up a ready task; watch live lease countdowns. |
+| `get_issue` | `ui://bord/issue.html` | The issue, task progress, a `needs` dependency graph, proofs, and the same answer / retry / hand-off actions per task. |
+| `list_tasks` | `ui://bord/tasks.html` | The task list and dependency graph without the issue body. |
+
+The views are one self-contained page ([`src/apps/bord-app.html`](src/apps/bord-app.html)): no
+network access and no external assets. They reach bord only through the host: reads
+re-call the read-only tools (the card refreshes itself every 20–30 s while it is on screen,
+and stops after 15 minutes without anyone touching it),
+and answering a question calls `unblock_task`, which the host confirms with the person
+first. Retry, request changes and hand-off post a message to the agent in the thread
+(`ui/message`) instead of writing to bord, because those are the agent's work.
+Approving a gated task and accepting an issue as done stay in the bord web app: an agent key
+cannot do either, so the card links there.
 
 ## Errors
 

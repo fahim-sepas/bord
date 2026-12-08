@@ -20,9 +20,12 @@ import * as React from "react"
 
 import { QueryError } from "@/components/common/not-available"
 import { StateIcon } from "@/components/common/state-icon"
-import { FilterChips, FilterMenu, SearchInput } from "@/components/issues/filter-bar"
+import { BulkActionToolbar } from "@/components/issues/bulk-action-toolbar"
+import { FilterChips, FilterMenu } from "@/components/issues/filter-bar"
+import { IssuePeekDrawer } from "@/components/issues/issue-peek-drawer"
 import { IssueRow } from "@/components/issues/issue-row"
 import { KanbanBoard, KanbanHelp } from "@/components/issues/kanban-board"
+import { TokenFilterBar } from "@/components/issues/token-filter-bar"
 import { useAppCommands } from "@/components/shell/app-commands"
 import { Button } from "@/components/ui/button"
 import {
@@ -36,9 +39,13 @@ import {
 import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty"
 import { Field, FieldDescription, FieldLabel } from "@/components/ui/field"
 import { Input } from "@/components/ui/input"
+import {
+  SegmentedControl,
+  SegmentedControlIndicator,
+  SegmentedControlItem,
+} from "@/components/ui/segmented-control"
 import { Skeleton } from "@/components/ui/skeleton"
 import { toast } from "@/components/ui/toast"
-import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group"
 import { errorMessage } from "@/lib/api"
 import {
   filterFromSearchParams,
@@ -134,6 +141,24 @@ export function IssuesView({
   const { data: users = [] } = useUsers()
   const labels = useKnownLabels()
   const [saveOpen, setSaveOpen] = React.useState(false)
+  const [peekKey, setPeekKey] = React.useState<string | null>(null)
+  const [selectedIds, setSelectedIds] = React.useState<ReadonlySet<string>>(() => new Set())
+
+  const toggleSelect = React.useCallback((id: string) => {
+    setSelectedIds((prev) => {
+      const next = new Set(prev)
+      if (next.has(id)) next.delete(id)
+      else next.add(id)
+      return next
+    })
+  }, [])
+
+  const clearSelection = React.useCallback(() => setSelectedIds(new Set()), [])
+
+  useShortcut("escape", clearSelection, {
+    description: "Clear selected issues",
+    when: () => selectedIds.size > 0 && peekKey === null,
+  })
 
   const setFilter = React.useCallback(
     (next: IssueFilter, nextLayout: Layout = layout) => {
@@ -147,12 +172,12 @@ export function IssuesView({
     },
     [initial, layout, pathname, project, router]
   )
-  const setQuery = React.useCallback(
-    (q: string) => setFilter({ ...userFilter, q: q || undefined }),
-    [setFilter, userFilter]
-  )
 
   const sorted = React.useMemo(() => sortIssues(issues.data ?? []), [issues.data])
+  const selectedIssues = React.useMemo(
+    () => sorted.filter((i) => selectedIds.has(i.id)),
+    [selectedIds, sorted]
+  )
   const newIssueDefaults = project ? { project: project.id } : undefined
 
   return (
@@ -169,7 +194,13 @@ export function IssuesView({
             </span>
           ) : null}
           <div className="ml-auto flex flex-wrap items-center justify-end gap-1.5">
-            <SearchInput value={userFilter.q ?? ""} onChange={setQuery} />
+            <TokenFilterBar
+              filter={userFilter}
+              onChange={(f) => setFilter(f)}
+              users={users}
+              labels={labels}
+              hidden={hidden}
+            />
             <FilterMenu
               filter={userFilter}
               onChange={(f) => setFilter(f)}
@@ -185,27 +216,25 @@ export function IssuesView({
               </Button>
             ) : null}
             {project ? (
-              <ToggleGroup
-                value={[layout]}
+              <SegmentedControl
+                value={layout}
                 onValueChange={(value) => {
-                  const next = value[0] as Layout | undefined
+                  const next = value as Layout | null
                   if (!next || next === layout) return
                   setPreferred(next)
                   storeLayout(project.id, next)
                   setFilter(userFilter, next)
                 }}
-                variant="outline"
-                size="sm"
-                spacing={0}
                 aria-label="Layout"
               >
-                <ToggleGroupItem value="list" aria-label="List">
+                <SegmentedControlIndicator />
+                <SegmentedControlItem value="list" aria-label="List">
                   <ListBulletsIcon />
-                </ToggleGroupItem>
-                <ToggleGroupItem value="board" aria-label="Board">
+                </SegmentedControlItem>
+                <SegmentedControlItem value="board" aria-label="Board">
                   <KanbanIcon />
-                </ToggleGroupItem>
-              </ToggleGroup>
+                </SegmentedControlItem>
+              </SegmentedControl>
             ) : null}
           </div>
         </div>
@@ -233,12 +262,26 @@ export function IssuesView({
         ) : layout === "board" ? (
           <>
             <KanbanHelp />
-            <KanbanBoard issues={sorted} users={users} projectId={project?.id} />
+            <KanbanBoard
+              issues={sorted}
+              users={users}
+              projectId={project?.id}
+              onPeek={setPeekKey}
+            />
           </>
         ) : (
-          <GroupedList issues={sorted} onCreate={(state) => openNewIssue({ ...newIssueDefaults, state })} />
+          <GroupedList
+            issues={sorted}
+            selectedIds={selectedIds}
+            onToggleSelect={toggleSelect}
+            onPeek={setPeekKey}
+            onCreate={(state) => openNewIssue({ ...newIssueDefaults, state })}
+          />
         )}
       </div>
+
+      <BulkActionToolbar selected={selectedIssues} users={users} onClear={clearSelection} />
+      <IssuePeekDrawer issueKey={peekKey} onClose={() => setPeekKey(null)} />
 
       <SaveViewDialog
         open={saveOpen}
@@ -253,9 +296,15 @@ export function IssuesView({
 
 function GroupedList({
   issues,
+  selectedIds,
+  onToggleSelect,
+  onPeek,
   onCreate,
 }: {
   issues: Issue[]
+  selectedIds: ReadonlySet<string>
+  onToggleSelect: (issueId: string) => void
+  onPeek: (issueKey: string) => void
   onCreate: (state: IssueState) => void
 }) {
   const { data: users = [] } = useUsers()
@@ -274,8 +323,33 @@ function GroupedList({
     const next = index === -1 ? (delta > 0 ? 0 : links.length - 1) : index + delta
     links[Math.max(0, Math.min(links.length - 1, next))]?.focus()
   }
+  const focusedLink = () => {
+    const active = document.activeElement
+    return active instanceof HTMLElement ? active.closest<HTMLElement>("[data-issue-link]") : null
+  }
   useShortcut("j", () => moveFocus(1), { description: "Next issue", repeat: true })
   useShortcut("k", () => moveFocus(-1), { description: "Previous issue", repeat: true })
+  useShortcut(
+    "x",
+    () => {
+      const id = focusedLink()?.dataset.issueId
+      if (id) onToggleSelect(id)
+    },
+    { description: "Select focused issue" }
+  )
+  useShortcut(
+    "space",
+    () => {
+      const key = focusedLink()?.dataset.issueKey
+      if (key) onPeek(key)
+    },
+    {
+      description: "Peek focused issue",
+      when: () => Boolean(focusedLink()?.dataset.issueKey),
+    }
+  )
+
+  const anySelected = selectedIds.size > 0
 
   return (
     <div ref={listRef}>
@@ -304,7 +378,15 @@ function GroupedList({
           <CollapsiblePanel>
             <ul aria-label={`${STATE_LABEL[state]} issues`}>
               {items.map((issue) => (
-                <IssueRow key={issue.id} issue={issue} users={users} />
+                <IssueRow
+                  key={issue.id}
+                  issue={issue}
+                  users={users}
+                  selected={selectedIds.has(issue.id)}
+                  anySelected={anySelected}
+                  onToggleSelect={onToggleSelect}
+                  onPeek={onPeek}
+                />
               ))}
             </ul>
           </CollapsiblePanel>

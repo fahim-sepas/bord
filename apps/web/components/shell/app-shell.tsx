@@ -5,6 +5,7 @@ import { useShortcut } from "@ui-sdk/react/shortcuts"
 import { usePathname, useRouter } from "next/navigation"
 import * as React from "react"
 
+import { AgentPulseDock } from "@/components/agents/agent-pulse-dock"
 import { NewIssueDialog } from "@/components/issues/new-issue-dialog"
 import { LiveUpdates, useLiveStatus } from "@/components/live-updates"
 import { NewProjectDialog } from "@/components/projects/new-project-dialog"
@@ -17,6 +18,7 @@ import {
 } from "@/components/shell/app-commands"
 import { AppSidebar } from "@/components/shell/app-sidebar"
 import { CommandPalette } from "@/components/shell/command-palette"
+import { ShortcutsDialog } from "@/components/shell/shortcuts-dialog"
 import { Button } from "@/components/ui/button"
 import { Kbd } from "@/components/ui/kbd"
 import { SidebarInset, SidebarProvider, SidebarTrigger } from "@/components/ui/sidebar"
@@ -96,6 +98,7 @@ function Shell({ children }: { children: React.ReactNode }) {
     open: false,
   })
   const [newProjectOpen, setNewProjectOpen] = React.useState(false)
+  const [shortcutsOpen, setShortcutsOpen] = React.useState(false)
 
   const commands = React.useMemo(
     () => ({
@@ -120,9 +123,14 @@ function Shell({ children }: { children: React.ReactNode }) {
   const afterG = () => Date.now() - goPressedAt.current < 1200
   useShortcut("g", () => void (goPressedAt.current = Date.now()), { description: "Go to…" })
   useShortcut("i", () => router.push("/inbox"), { description: "Go to inbox", when: afterG })
+  useShortcut("f", () => router.push("/focus"), { description: "Go to Focus Mode", when: afterG })
+  useShortcut("g", () => router.push("/agents"), { description: "Go to Agent Fleet", when: afterG })
   useShortcut("m", () => router.push("/my-issues"), { description: "Go to my issues", when: afterG })
   useShortcut("a", () => router.push("/"), { description: "Go to all issues", when: afterG })
   useShortcut("t", () => router.push("/activity"), { description: "Go to activity", when: afterG })
+  useShortcut("shift+/", () => setShortcutsOpen((o) => !o), {
+    description: "Keyboard shortcuts",
+  })
 
   return (
     <AppCommandsProvider value={commands}>
@@ -137,7 +145,9 @@ function Shell({ children }: { children: React.ReactNode }) {
         open={paletteOpen}
         onOpenChange={setPaletteOpen}
         onNewIssue={openNewIssueHere}
+        onShowShortcuts={() => setShortcutsOpen(true)}
       />
+      <ShortcutsDialog open={shortcutsOpen} onOpenChange={setShortcutsOpen} />
       <NewIssueDialog
         open={newIssue.open}
         defaults={newIssue.defaults}
@@ -164,6 +174,7 @@ function TopBar({ onNewIssue }: { onNewIssue: () => void }) {
         <Kbd className="ml-auto hidden sm:inline-flex">⌘K</Kbd>
       </button>
       <div className="ml-auto flex items-center gap-2">
+        <AgentPulseDock />
         <LiveIndicator />
         <Button onClick={onNewIssue} aria-keyshortcuts="C">
           <PlusIcon />

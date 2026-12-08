@@ -3,6 +3,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js"
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js"
 import { afterEach, describe, expect, it } from "vitest"
 import { createBordMcpServer } from "../src/index.ts"
+import { readConfig } from "../src/config.ts"
 
 const NOW = "2026-12-05T10:00:00.000Z"
 const ID = "01901234-5678-7000-8000-000000000001"
@@ -113,7 +114,11 @@ async function connect(fetchImpl: typeof fetch) {
     agentKey: "bord_ak_test",
     fetch: fetchImpl,
   })
-  const server = createBordMcpServer({ client, baseUrl: "http://api.test" })
+  const server = createBordMcpServer({
+    client,
+    baseUrl: "http://api.test",
+    webUrl: "http://web.test",
+  })
   const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair()
   const mcp = new Client({ name: "bord-test", version: "0.0.1" })
   await Promise.all([server.connect(serverTransport), mcp.connect(clientTransport)])
@@ -137,6 +142,7 @@ const TOOL_NAMES = [
   "create_task",
   "fail_task",
   "get_issue",
+  "get_pulse",
   "get_timeline",
   "list_inbox",
   "list_issues",
@@ -392,6 +398,82 @@ describe("bord MCP server", () => {
     expect(readable).not.toContain(USER.id)
   })
 
+  it("returns the live fleet pulse with ready tasks and human bottlenecks", async () => {
+    const { fetch, calls } = router({
+      "/api/v1/pulse": () =>
+        json({
+          generatedAt: NOW,
+          summary: {
+            activeLeases: 1,
+            blockedQuestions: 1,
+            awaitingApproval: 0,
+            readyReview: 1,
+            failedTasks: 0,
+            readyTasks: 1,
+            waitingTasks: 1,
+            completedTasks: 2,
+            autonomyPercent: 80,
+          },
+          attention: [
+            {
+              id: "question:202",
+              kind: "question",
+              leverage: 2,
+              waitingSince: NOW,
+              issue: {
+                id: ID,
+                key: "API-12",
+                title: "Fix the thing",
+                state: "in_progress",
+                priority: "high",
+                projectId: "01901234-5678-7000-8000-0000000000cc",
+                projectKey: "API",
+                assigneeUserId: USER.id,
+                labels: ["type=bug"],
+                dueDate: null,
+                updatedAt: NOW,
+              },
+              task: task({ state: "blocked", blocked: { kind: "question", reason: "REST or GraphQL?" } }),
+              completedTasks: [],
+            },
+          ],
+          agents: [],
+          readyQueue: [
+            {
+              task: task({ id: "203", text: "Write integration tests" }),
+              issue: {
+                id: ID,
+                key: "API-12",
+                title: "Fix the thing",
+                state: "in_progress",
+                priority: "high",
+                projectId: "01901234-5678-7000-8000-0000000000cc",
+                projectKey: "API",
+                assigneeUserId: USER.id,
+                labels: ["type=bug"],
+                dueDate: null,
+                updatedAt: NOW,
+              },
+              downstreamCount: 1,
+            },
+          ],
+        }),
+    })
+    const { mcp } = await connect(fetch)
+
+    const result = await mcp.callTool({
+      name: "get_pulse",
+      arguments: { project: "API" },
+    })
+
+    expect(calls[0]?.url.searchParams.get("project")).toBe("API")
+    const out = textOf(result)
+    expect(out).toContain("autonomy 80%")
+    expect(out).toContain("Write integration tests")
+    expect(out).toContain("unlocks 1")
+    expect(out).toContain("[question] API-12")
+  })
+
   it("says a 501 route is not implemented on this server yet", async () => {
     const { fetch } = router({
       "/api/v1/inbox": () =>
@@ -407,4 +489,64 @@ describe("bord MCP server", () => {
     expect(result.isError).toBe(true)
     expect(textOf(result)).toContain("not implemented on this server yet")
   })
+
+  it("points get_issue, list_tasks and get_pulse at MCP App views", async () => {
+    const { fetch } = router({})
+    const { mcp } = await connect(fetch)
+
+    const { tools } = await mcp.listTools()
+    const uiOf = (name: string) =>
+      (tools.find((tool) => tool.name === name)?._meta as { ui?: { resourceUri?: string } } | undefined)
+        ?.ui?.resourceUri
+
+    expect(uiOf("get_issue")).toBe("ui://bord/issue.html")
+    expect(uiOf("list_tasks")).toBe("ui://bord/tasks.html")
+    expect(uiOf("get_pulse")).toBe("ui://bord/pulse.html")
+    expect(uiOf("claim_task")).toBeUndefined()
+    // Older hosts read the flat key.
+    expect(tools.find((tool) => tool.name === "get_pulse")?._meta?.["ui/resourceUri"]).toBe(
+      "ui://bord/pulse.html"
+    )
+  })
+
+  it("serves each view as a self-contained mcp-app HTML resource", async () => {
+    const { fetch, calls } = router({})
+    const { mcp } = await connect(fetch)
+
+    const { resources } = await mcp.listResources()
+    expect(resources.map((resource) => resource.uri).sort()).toEqual([
+      "ui://bord/issue.html",
+      "ui://bord/pulse.html",
+      "ui://bord/tasks.html",
+    ])
+
+    for (const view of ["issue", "pulse", "tasks"]) {
+      const { contents } = await mcp.readResource({ uri: `ui://bord/${view}.html` })
+      const [content] = contents as Array<{ mimeType?: string; text?: string }>
+      expect(content?.mimeType).toBe("text/html;profile=mcp-app")
+      const html = content?.text ?? ""
+      expect(html).toContain(`{"view":"${view}","webUrl":"http://web.test"}`)
+      // No network: nothing loads from outside the page.
+      expect(html).not.toMatch(/<(script|link|img)[^>]+(src|href)=/i)
+      // The inline script at least parses.
+      const scripts = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map((m) => m[1]!)
+      expect(scripts).toHaveLength(1)
+      expect(() => new Function(scripts[0]!)).not.toThrow()
+    }
+    // Reading a view never calls the bord api.
+    expect(calls).toHaveLength(0)
+  })
+
+  it("links people to the web app beside the dev api unless BORD_WEB_URL says otherwise", () => {
+    const key = { BORD_AGENT_KEY: "bord_ak_x" }
+    expect(readConfig(key).webUrl).toBe("http://localhost:3000")
+    expect(readConfig({ ...key, BORD_URL: "https://bord.example.com/" }).webUrl).toBe(
+      "https://bord.example.com"
+    )
+    expect(
+      readConfig({ ...key, BORD_URL: "https://api.example.com", BORD_WEB_URL: "https://bord.example.com" })
+        .webUrl
+    ).toBe("https://bord.example.com")
+  })
+
 })
