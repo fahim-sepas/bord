@@ -326,6 +326,7 @@ function ApprovalRow({
             size="sm"
             disabled={busy}
             aria-label={`Approve task: ${line}`}
+            data-agent-confirm={`Approves task: ${line}`}
             onClick={onApprove}
           >
             <CheckIcon aria-hidden />
@@ -429,6 +430,7 @@ function CancelApprovalDialog({
               size="sm"
               variant="destructive"
               disabled={disabled}
+              data-agent-confirm="Cancels the task"
             >
               {pending ? <Spinner className="size-3.5" /> : null}
               Cancel task

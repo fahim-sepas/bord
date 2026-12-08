@@ -1,16 +1,33 @@
 "use client"
 
 import type { Issue, Task, TaskState } from "@bord/contracts"
-import { CheckIcon, DotsThreeIcon, PlusIcon, QuestionIcon, SealQuestionIcon } from "@phosphor-icons/react"
+import {
+  ArrowClockwiseIcon,
+  ChartBarHorizontalIcon,
+  CheckIcon,
+  DotsThreeIcon,
+  GitBranchIcon,
+  ListBulletsIcon,
+  PlusIcon,
+  QuestionIcon,
+  SealQuestionIcon,
+} from "@phosphor-icons/react"
 import { cn } from "cn"
 import * as React from "react"
 
 import { ActorAvatar, ActorName } from "@/components/common/actor"
+import { LeaseMeter } from "@/components/common/lease-meter"
 import { Markdown } from "@/components/common/markdown"
 import { QueryError } from "@/components/common/not-available"
+import { TaskDependencyTree, TaskWaterfallView } from "@/components/issue/tasks-visuals"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Checkbox } from "@/components/ui/checkbox"
+import {
+  SegmentedControl,
+  SegmentedControlIndicator,
+  SegmentedControlItem,
+} from "@/components/ui/segmented-control"
 import {
   Combobox,
   ComboboxChip,
@@ -115,20 +132,6 @@ function leaseText(until: string, now: number) {
   }
 }
 
-function Lease({ until, now }: { until: string; now: number }) {
-  const lease = leaseText(until, now)
-  return (
-    <span
-      className={cn(
-        "tabular-nums",
-        lease.expired && "font-medium text-destructive"
-      )}
-    >
-      {lease.text}
-    </span>
-  )
-}
-
 const TASK_ORDER: Record<TaskState, number> = {
   blocked: 0,
   claimed: 1,
@@ -144,12 +147,14 @@ function byRank(a: Task, b: Task) {
   return rank !== 0 ? rank : a.createdAt.localeCompare(b.createdAt)
 }
 
+type TasksViewMode = "list" | "waterfall" | "tree"
+
 function TasksPanel({ issue }: { issue: Issue }) {
   const tasksQuery = useTasks(issue.key)
   const meActor = useMe().data?.actor
   const myActorId = meActor && meActor.kind !== "system" ? meActor.boardActorId : null
   const runner = useTaskRunner(issue.key)
-  const now = useNow()
+  const [viewMode, setViewMode] = React.useState<TasksViewMode>("list")
   const [creating, setCreating] = React.useState(false)
   const [showClosed, setShowClosed] = React.useState(false)
   const headingId = React.useId()
@@ -165,7 +170,7 @@ function TasksPanel({ issue }: { issue: Issue }) {
 
   return (
     <section aria-labelledby={headingId} className="flex flex-col gap-2">
-      <div className="flex items-center gap-2">
+      <div className="flex flex-wrap items-center gap-2">
         <h2
           id={headingId}
           className="text-xs font-semibold tracking-wide text-muted-foreground uppercase"
@@ -184,18 +189,42 @@ function TasksPanel({ issue }: { issue: Issue }) {
             className="w-20 gap-0"
           />
         ) : null}
-        {tasksQuery.error ? null : (
-          <Button
-            variant="ghost"
-            size="icon-sm"
-            className="ml-auto"
-            aria-label="Add task"
-            aria-expanded={creating}
-            onClick={() => setCreating((open) => !open)}
-          >
-            <PlusIcon />
-          </Button>
-        )}
+        <div className="ml-auto flex items-center gap-1.5">
+          {tasks.length > 0 ? (
+            <SegmentedControl
+              aria-label="Tasks view"
+              value={viewMode}
+              onValueChange={(next) => {
+                if (next) setViewMode(next as TasksViewMode)
+              }}
+            >
+              <SegmentedControlIndicator />
+              <SegmentedControlItem value="list" aria-label="Task list">
+                <ListBulletsIcon />
+                <span className="hidden sm:inline">List</span>
+              </SegmentedControlItem>
+              <SegmentedControlItem value="waterfall" aria-label="Task waterfall">
+                <ChartBarHorizontalIcon />
+                <span className="hidden sm:inline">Waterfall</span>
+              </SegmentedControlItem>
+              <SegmentedControlItem value="tree" aria-label="Task dependency tree">
+                <GitBranchIcon />
+                <span className="hidden sm:inline">Tree</span>
+              </SegmentedControlItem>
+            </SegmentedControl>
+          ) : null}
+          {tasksQuery.error ? null : (
+            <Button
+              variant="ghost"
+              size="icon-sm"
+              aria-label="Add task"
+              aria-expanded={creating}
+              onClick={() => setCreating((open) => !open)}
+            >
+              <PlusIcon />
+            </Button>
+          )}
+        </div>
       </div>
 
       {held.length > 0 ? (
@@ -237,6 +266,10 @@ function TasksPanel({ issue }: { issue: Issue }) {
         <p className="text-xs text-muted-foreground">
           No tasks yet. Break the work down so agents can pick it up.
         </p>
+      ) : viewMode === "waterfall" ? (
+        <TaskWaterfallView tasks={tasks} />
+      ) : viewMode === "tree" ? (
+        <TaskDependencyTree tasks={tasks} />
       ) : (
         <div className="flex flex-col gap-2">
           {visible.length > 0 ? (
@@ -244,8 +277,8 @@ function TasksPanel({ issue }: { issue: Issue }) {
               {visible.map((task) => (
                 <TaskRow
                   key={task.id}
+                  issueKey={issue.key}
                   task={task}
-                  now={now}
                   myActorId={myActorId}
                   runner={runner}
                 />
@@ -269,6 +302,13 @@ function TasksPanel({ issue }: { issue: Issue }) {
   )
 }
 
+function parsePlanLines(raw: string): string[] {
+  return raw
+    .split("\n")
+    .map((line) => line.replace(/^\s*(?:[-*+]|\d+[.)]|\[[ xX]\])\s+/, "").trim())
+    .filter(Boolean)
+}
+
 function CreateTaskForm({
   issue,
   tasks,
@@ -279,12 +319,16 @@ function CreateTaskForm({
   onClose: () => void
 }) {
   const invalidate = useInvalidateIssue(issue.key)
+  const [mode, setMode] = React.useState<"single" | "batch">("single")
   const [text, setText] = React.useState("")
+  const [batchText, setBatchText] = React.useState("")
+  const [chainSequentially, setChainSequentially] = React.useState(true)
   const [needs, setNeeds] = React.useState<string[]>([])
   const [claim, setClaim] = React.useState(false)
   const [busy, setBusy] = React.useState(false)
   const textId = React.useId()
   const claimId = React.useId()
+  const chainId = React.useId()
 
   const waitable = tasks.filter((task) => isTaskOpen(task.state))
   const labelFor = React.useCallback(
@@ -295,9 +339,42 @@ function CreateTaskForm({
     [waitable]
   )
 
+  const planSteps = React.useMemo(() => parsePlanLines(batchText), [batchText])
+
   async function submit() {
+    if (busy) return
+    if (mode === "batch") {
+      if (planSteps.length === 0) return
+      setBusy(true)
+      try {
+        let prevId: string | null = null
+        let createdCount = 0
+        for (const step of planSteps) {
+          const stepNeeds = chainSequentially && prevId ? [prevId] : needs
+          const created = await api.tasks.create(issue.key, {
+            text: step,
+            needs: stepNeeds,
+            claim: false,
+          })
+          prevId = created.task.id
+          createdCount++
+        }
+        invalidate()
+        toast.success(
+          `Added ${createdCount} ${chainSequentially ? "chained" : "parallel"} task${createdCount === 1 ? "" : "s"}`
+        )
+        onClose()
+      } catch (error) {
+        invalidate()
+        toast.error(errorMessage(error))
+      } finally {
+        setBusy(false)
+      }
+      return
+    }
+
     const value = text.trim()
-    if (!value || busy) return
+    if (!value) return
     setBusy(true)
     try {
       const created = await api.tasks.create(issue.key, {
@@ -330,78 +407,131 @@ function CreateTaskForm({
       }}
       className="flex flex-col gap-2.5 rounded-lg border p-2.5"
     >
-      <div className="flex flex-col gap-1.5">
-        <Label htmlFor={textId}>What should be done?</Label>
-        <Textarea
-          id={textId}
-          autoFocus
-          value={text}
-          maxLength={10_000}
-          placeholder="Markdown instructions for whoever picks this up…"
-          onChange={(event) => setText(event.target.value)}
-          onKeyDown={(event) => {
-            if ((event.metaKey || event.ctrlKey) && event.key === "Enter") {
-              event.preventDefault()
-              void submit()
-            }
+      <div className="flex items-center justify-between gap-2">
+        <SegmentedControl
+          aria-label="Task creation mode"
+          value={mode}
+          onValueChange={(next) => {
+            if (next === "single" || next === "batch") setMode(next)
           }}
-        />
-        <p className="text-[0.6875rem] text-muted-foreground">
-          Markdown. ⌘/Ctrl + Enter to add.
-        </p>
-      </div>
-
-      <div className="flex flex-col gap-1.5">
-        <Combobox
-          multiple
-          value={needs}
-          onValueChange={(next) => setNeeds(next ?? [])}
-          itemToLabel={labelFor}
         >
-          <ComboboxLabel>Waits for</ComboboxLabel>
-          <ComboboxChips>
-            <ComboboxValue>
-              {(value) =>
-                ((value as string[] | null) ?? []).map((id) => (
-                  <ComboboxChip key={id} value={id}>
-                    {labelFor(id)}
-                  </ComboboxChip>
-                ))
-              }
-            </ComboboxValue>
-            <ComboboxChipsInput
-              placeholder="Add tasks…"
-              aria-label="Add a task to wait for"
-            />
-          </ComboboxChips>
-          <ComboboxContent>
-            <ComboboxEmpty>No open tasks to wait for.</ComboboxEmpty>
-            <ComboboxList>
-              {waitable.map((task) => (
-                <ComboboxItem
-                  key={task.id}
-                  value={task.id}
-                  label={firstLine(task.text)}
-                >
-                  <span className="truncate">{firstLine(task.text)}</span>
-                </ComboboxItem>
-              ))}
-            </ComboboxList>
-          </ComboboxContent>
-        </Combobox>
-        <p className="text-[0.6875rem] text-muted-foreground">
-          Optional. Tasks that must finish first.
-        </p>
+          <SegmentedControlIndicator />
+          <SegmentedControlItem value="single">Single task</SegmentedControlItem>
+          <SegmentedControlItem value="batch">Plan breakdown</SegmentedControlItem>
+        </SegmentedControl>
+        {mode === "batch" && planSteps.length > 0 ? (
+          <span className="text-[0.6875rem] text-muted-foreground tabular-nums">
+            {planSteps.length} step{planSteps.length === 1 ? "" : "s"}
+          </span>
+        ) : null}
       </div>
 
-      <div className="flex items-center gap-2">
-        <Checkbox
-          id={claimId}
-          checked={claim}
-          onCheckedChange={(next) => setClaim(next === true)}
-        />
-        <Label htmlFor={claimId}>Claim it myself</Label>
-      </div>
+      {mode === "single" ? (
+        <>
+          <div className="flex flex-col gap-1.5">
+            <Label htmlFor={textId}>What should be done?</Label>
+            <Textarea
+              id={textId}
+              autoFocus
+              value={text}
+              maxLength={10_000}
+              placeholder="Markdown instructions for whoever picks this up…"
+              onChange={(event) => setText(event.target.value)}
+              onKeyDown={(event) => {
+                if ((event.metaKey || event.ctrlKey) && event.key === "Enter") {
+                  event.preventDefault()
+                  void submit()
+                }
+              }}
+            />
+            <p className="text-[0.6875rem] text-muted-foreground">
+              Markdown. ⌘/Ctrl + Enter to add.
+            </p>
+          </div>
+
+          <div className="flex flex-col gap-1.5">
+            <Combobox
+              multiple
+              value={needs}
+              onValueChange={(next) => setNeeds(next ?? [])}
+              itemToLabel={labelFor}
+            >
+              <ComboboxLabel>Waits for</ComboboxLabel>
+              <ComboboxChips>
+                <ComboboxValue>
+                  {(value) =>
+                    ((value as string[] | null) ?? []).map((id) => (
+                      <ComboboxChip key={id} value={id}>
+                        {labelFor(id)}
+                      </ComboboxChip>
+                    ))
+                  }
+                </ComboboxValue>
+                <ComboboxChipsInput
+                  placeholder="Add tasks…"
+                  aria-label="Add a task to wait for"
+                />
+              </ComboboxChips>
+              <ComboboxContent>
+                <ComboboxEmpty>No open tasks to wait for.</ComboboxEmpty>
+                <ComboboxList>
+                  {waitable.map((task) => (
+                    <ComboboxItem
+                      key={task.id}
+                      value={task.id}
+                      label={firstLine(task.text)}
+                    >
+                      <span className="truncate">{firstLine(task.text)}</span>
+                    </ComboboxItem>
+                  ))}
+                </ComboboxList>
+              </ComboboxContent>
+            </Combobox>
+            <p className="text-[0.6875rem] text-muted-foreground">
+              Optional. Tasks that must finish first.
+            </p>
+          </div>
+
+          <div className="flex items-center gap-2">
+            <Checkbox
+              id={claimId}
+              checked={claim}
+              onCheckedChange={(next) => setClaim(next === true)}
+            />
+            <Label htmlFor={claimId}>Claim it myself</Label>
+          </div>
+        </>
+      ) : (
+        <>
+          <div className="flex flex-col gap-1.5">
+            <Label htmlFor={textId}>One task per line (bullets or numbered lists work)</Label>
+            <Textarea
+              id={textId}
+              autoFocus
+              value={batchText}
+              placeholder={"- Audit schema and add migration\n- Implement API handler + validation\n- Add integration tests"}
+              className="min-h-24 font-mono text-xs"
+              onChange={(event) => setBatchText(event.target.value)}
+              onKeyDown={(event) => {
+                if ((event.metaKey || event.ctrlKey) && event.key === "Enter") {
+                  event.preventDefault()
+                  void submit()
+                }
+              }}
+            />
+          </div>
+          <div className="flex items-center gap-2">
+            <Checkbox
+              id={chainId}
+              checked={chainSequentially}
+              onCheckedChange={(next) => setChainSequentially(next === true)}
+            />
+            <Label htmlFor={chainId} className="text-xs">
+              Chain sequentially (each task waits for the previous via <code className="font-mono">needs</code>)
+            </Label>
+          </div>
+        </>
+      )}
 
       <div className="flex items-center justify-end gap-2">
         <Button
@@ -413,9 +543,15 @@ function CreateTaskForm({
         >
           Cancel
         </Button>
-        <Button type="submit" size="sm" disabled={busy || !text.trim()}>
+        <Button
+          type="submit"
+          size="sm"
+          disabled={busy || (mode === "single" ? !text.trim() : planSteps.length === 0)}
+        >
           {busy ? <Spinner className="size-3.5" /> : null}
-          Add task
+          {mode === "batch"
+            ? `Create ${planSteps.length || ""} task${planSteps.length === 1 ? "" : "s"}`
+            : "Add task"}
         </Button>
       </div>
     </form>
@@ -423,13 +559,13 @@ function CreateTaskForm({
 }
 
 function TaskRow({
+  issueKey,
   task,
-  now,
   myActorId,
   runner,
 }: {
+  issueKey: string
   task: Task
-  now: number
   myActorId: string | null
   runner: TaskRunner
 }) {
@@ -545,6 +681,7 @@ function TaskRow({
               <Button
                 size="xs"
                 disabled={busy}
+                data-agent-confirm="Approves a held task"
                 onClick={() => void approveTask()}
               >
                 <CheckIcon aria-hidden />
@@ -598,6 +735,27 @@ function TaskRow({
               </Button>
             </>
           ) : null}
+          {state === "failed" ? (
+            <Button
+              variant="outline"
+              size="xs"
+              disabled={busy}
+              onClick={() =>
+                void runner.run(
+                  task.id,
+                  () =>
+                    api.tasks.create(issueKey, {
+                      text: task.text,
+                      needs: task.needs,
+                    }),
+                  "Re-queued fresh task"
+                )
+              }
+            >
+              <ArrowClockwiseIcon aria-hidden />
+              Retry
+            </Button>
+          ) : null}
           {isTaskOpen(state) ? (
             <DropdownMenu onAction={handleMenuAction}>
               <DropdownMenuTrigger
@@ -638,11 +796,11 @@ function TaskRow({
           <span>{timeAgo(task.createdAt)}</span>
         </span>
         {task.claim ? (
-          <span className="inline-flex items-center gap-1">
+          <span className="inline-flex items-center gap-1.5">
             <span aria-hidden>·</span>
             <ActorAvatar actor={task.claim.claimedBy} size="xs" />
             <ActorName actor={task.claim.claimedBy} fallback="Someone" />
-            <Lease until={task.claim.until} now={now} />
+            <LeaseMeter until={task.claim.until} />
           </span>
         ) : null}
         {task.needs.length > 0 ? (
@@ -905,6 +1063,9 @@ function PromptDialog({
               size="sm"
               variant={submitVariant}
               disabled={disabled}
+              data-agent-confirm={
+                submitVariant === "destructive" ? submitLabel : undefined
+              }
             >
               {pending ? <Spinner className="size-3.5" /> : null}
               {submitLabel}

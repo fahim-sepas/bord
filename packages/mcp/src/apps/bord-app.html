@@ -1,0 +1,874 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>bord</title>
+<!--
+  bord's MCP App (SEP-1865, `text/html;profile=mcp-app`). One self-contained page
+  serves three views — pulse, issue and tasks — chosen by the server when it
+  serves the resource. It talks to the host only over postMessage JSON-RPC:
+  no network, no external assets. Every bord write goes through the host as an
+  MCP `tools/call`, so the host can ask the person before it runs.
+-->
+<script id="bord-config" type="application/json">/*__BORD_CONFIG__*/{"view":"pulse","webUrl":""}</script>
+<style>
+  :root {
+    color-scheme: light dark;
+    --fb-bg: #ffffff; --fb-bg2: #f7f7f8; --fb-bg3: #efeff1;
+    --fb-fg: #18181b; --fb-fg2: #55555e; --fb-fg3: #8a8a93;
+    --fb-line: #e4e4e8; --fb-line2: #eeeef1;
+    --fb-accent: #5b4cf0; --fb-accent-soft: #eeecfe;
+
+    --bg: var(--color-background-primary, var(--fb-bg));
+    --bg2: var(--color-background-secondary, var(--fb-bg2));
+    --bg3: var(--color-background-tertiary, var(--fb-bg3));
+    --fg: var(--color-text-primary, var(--fb-fg));
+    --fg2: var(--color-text-secondary, var(--fb-fg2));
+    --fg3: var(--color-text-tertiary, var(--fb-fg3));
+    --line: var(--color-border-primary, var(--fb-line));
+    --line2: var(--color-border-secondary, var(--fb-line2));
+    --accent: var(--fb-accent);
+    --accent-soft: var(--fb-accent-soft);
+    --sans: var(--font-sans, ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif);
+    --mono: var(--font-mono, ui-monospace, "SF Mono", Menlo, Consolas, monospace);
+    --r-sm: var(--border-radius-sm, 6px);
+    --r-md: var(--border-radius-md, 8px);
+    --r-lg: var(--border-radius-lg, 12px);
+
+    /* state hues: one place, both themes */
+    --s-ready: #2f6fed; --s-claimed: #7c5cf5; --s-blocked: #d98a06; --s-completed: #16a34a;
+    --s-failed: #dc2626; --s-waiting: #8a8a93; --s-canceled: #a1a1aa;
+    --k-question: #d98a06; --k-approval: #2f6fed; --k-review: #7c5cf5; --k-failed: #dc2626;
+  }
+  :root[data-theme="dark"] {
+    --fb-bg: #161618; --fb-bg2: #1d1d20; --fb-bg3: #26262a;
+    --fb-fg: #ededf0; --fb-fg2: #a6a6b0; --fb-fg3: #75757f;
+    --fb-line: #2c2c31; --fb-line2: #242428;
+    --fb-accent: #8b7dff; --fb-accent-soft: #29254a;
+    --s-ready: #5b8ff9; --s-claimed: #a08bff; --s-blocked: #f2a93b; --s-completed: #3ccf74;
+    --s-failed: #f26363; --s-waiting: #8a8a93; --s-canceled: #6b6b74;
+    --k-question: #f2a93b; --k-approval: #5b8ff9; --k-review: #a08bff; --k-failed: #f26363;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+      --fb-bg: #161618; --fb-bg2: #1d1d20; --fb-bg3: #26262a;
+      --fb-fg: #ededf0; --fb-fg2: #a6a6b0; --fb-fg3: #75757f;
+      --fb-line: #2c2c31; --fb-line2: #242428;
+      --fb-accent: #8b7dff; --fb-accent-soft: #29254a;
+      --s-ready: #5b8ff9; --s-claimed: #a08bff; --s-blocked: #f2a93b; --s-completed: #3ccf74;
+      --s-failed: #f26363; --s-waiting: #8a8a93; --s-canceled: #6b6b74;
+      --k-question: #f2a93b; --k-approval: #5b8ff9; --k-review: #a08bff; --k-failed: #f26363;
+    }
+  }
+
+  * { box-sizing: border-box; }
+  html, body { margin: 0; padding: 0; background: var(--bg); color: var(--fg); }
+  body { font: 13px/1.45 var(--sans); -webkit-font-smoothing: antialiased; }
+  button, textarea { font: inherit; color: inherit; }
+  .app { padding: 12px 14px 14px; display: flex; flex-direction: column; gap: 12px; }
+
+  /* header */
+  .hd { display: flex; align-items: center; gap: 8px; min-height: 26px; }
+  .mark { width: 22px; height: 22px; border-radius: 6px; display: grid; place-items: center; flex: none;
+    background: linear-gradient(135deg, var(--accent), color-mix(in srgb, var(--accent) 55%, #ff7ab6));
+    color: #fff; font-weight: 700; font-size: 12px; letter-spacing: -0.02em; }
+  .crumb { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .crumb small { color: var(--fg3); font-weight: 500; margin-left: 6px; }
+  .grow { flex: 1; min-width: 0; }
+  .live { display: inline-flex; align-items: center; gap: 6px; color: var(--fg3); font-size: 11.5px; white-space: nowrap; }
+  .live i { width: 6px; height: 6px; border-radius: 50%; background: var(--s-completed); box-shadow: 0 0 0 0 color-mix(in srgb, var(--s-completed) 60%, transparent); animation: ping 2.4s infinite; }
+  .live.stale i { background: var(--fg3); animation: none; }
+  @keyframes ping { 0% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--s-completed) 55%, transparent); } 70%, 100% { box-shadow: 0 0 0 6px transparent; } }
+
+  .btn { display: inline-flex; align-items: center; gap: 6px; height: 26px; padding: 0 10px; border-radius: var(--r-sm);
+    border: 1px solid var(--line); background: var(--bg); cursor: pointer; font-size: 12px; font-weight: 500; white-space: nowrap; }
+  .btn:hover { background: var(--bg2); }
+  .btn:disabled { opacity: .55; cursor: default; }
+  .btn.primary { background: var(--fg); color: var(--bg); border-color: var(--fg); }
+  .btn.primary:hover { opacity: .9; }
+  .btn.ghost { border-color: transparent; background: transparent; color: var(--fg2); }
+  .btn.ghost:hover { background: var(--bg2); color: var(--fg); }
+  .btn.icon { width: 26px; padding: 0; justify-content: center; }
+  .btn.spin svg { animation: spin .8s linear infinite; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  .btn:focus-visible, .chip:focus-visible, textarea:focus-visible, .seg button:focus-visible, .node:focus-visible {
+    outline: 2px solid color-mix(in srgb, var(--accent) 70%, transparent); outline-offset: 1px; }
+  svg.i { width: 14px; height: 14px; flex: none; }
+
+  /* stats */
+  .stats { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 6px; }
+  .stat { border: 1px solid var(--line2); background: var(--bg2); border-radius: var(--r-md); padding: 7px 9px; min-width: 0; }
+  .stat b { display: block; font-size: 17px; line-height: 1.2; font-variant-numeric: tabular-nums; letter-spacing: -0.01em; }
+  .stat span { display: block; color: var(--fg3); font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .stat.hot { border-color: color-mix(in srgb, var(--c) 40%, var(--line)); background: color-mix(in srgb, var(--c) 9%, var(--bg)); }
+  .stat.hot b { color: var(--c); }
+  @media (max-width: 520px) { .stats { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+
+  .flow { display: flex; align-items: center; gap: 10px; color: var(--fg2); font-size: 12px; }
+  .meter { position: relative; height: 6px; border-radius: 99px; background: var(--bg3); overflow: hidden; flex: 1; }
+  .meter > i { position: absolute; inset: 0 auto 0 0; border-radius: inherit; background: var(--c, var(--accent)); transition: width .4s ease; }
+  .flow b { color: var(--fg); font-variant-numeric: tabular-nums; }
+
+  /* sections */
+  .sec { display: flex; flex-direction: column; gap: 8px; }
+  .sec-h { display: flex; align-items: center; gap: 8px; }
+  .sec-h h3 { margin: 0; font-size: 11.5px; letter-spacing: .04em; text-transform: uppercase; color: var(--fg3); font-weight: 600; }
+  .count { font-size: 11px; color: var(--fg3); background: var(--bg3); border-radius: 99px; padding: 0 6px; font-variant-numeric: tabular-nums; }
+  .empty { color: var(--fg3); font-size: 12px; padding: 10px 12px; border: 1px dashed var(--line); border-radius: var(--r-md); }
+  .empty.good { color: var(--s-completed); border-color: color-mix(in srgb, var(--s-completed) 35%, var(--line)); }
+
+  .seg { display: inline-flex; padding: 2px; gap: 2px; border-radius: var(--r-sm); background: var(--bg3); }
+  .seg button { border: 0; background: transparent; padding: 2px 8px; border-radius: 4px; font-size: 11.5px; cursor: pointer; color: var(--fg2); }
+  .seg button[aria-pressed="true"] { background: var(--bg); color: var(--fg); box-shadow: 0 1px 2px rgb(0 0 0 / .08); }
+  .seg button b { font-weight: 600; margin-left: 4px; color: var(--fg3); }
+
+  /* cards */
+  .card { border: 1px solid var(--line); border-radius: var(--r-lg); background: var(--bg); overflow: hidden; }
+  .card + .card { margin-top: 0; }
+  .card-b { padding: 10px 12px; display: flex; flex-direction: column; gap: 8px; }
+  .card.kind { border-left: 3px solid var(--c); }
+  .row { display: flex; align-items: center; gap: 8px; min-width: 0; flex-wrap: wrap; }
+  .row.nw { flex-wrap: nowrap; }
+  .title { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; flex: 1; }
+  .meta { color: var(--fg3); font-size: 11.5px; white-space: nowrap; }
+  .key { font-family: var(--mono); font-size: 11.5px; color: var(--fg2); background: var(--bg2); border: 1px solid var(--line2);
+    border-radius: 5px; padding: 0 5px; cursor: pointer; white-space: nowrap; }
+  .key:hover { color: var(--accent); border-color: color-mix(in srgb, var(--accent) 40%, var(--line)); }
+  .pill { display: inline-flex; align-items: center; gap: 5px; font-size: 11px; font-weight: 600; border-radius: 99px;
+    padding: 1px 8px 1px 7px; color: var(--c); background: color-mix(in srgb, var(--c) 12%, transparent); white-space: nowrap; }
+  .pill::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
+  .pill.flat::before { display: none; }
+  .tag { font-size: 11px; color: var(--fg2); border: 1px solid var(--line); border-radius: 5px; padding: 0 5px; white-space: nowrap; }
+  .lev { font-size: 11px; font-weight: 600; color: var(--accent); background: var(--accent-soft); border-radius: 99px; padding: 1px 7px; white-space: nowrap; }
+  .quote { border-left: 2px solid var(--c, var(--line)); background: color-mix(in srgb, var(--c, var(--fg3)) 7%, var(--bg)); padding: 7px 10px;
+    border-radius: 0 var(--r-sm) var(--r-sm) 0; white-space: pre-wrap; word-break: break-word; }
+  .ic { font-family: var(--mono); font-size: 11.5px; background: color-mix(in srgb, var(--fg) 8%, transparent); padding: 0 4px; border-radius: 4px; }
+  .proof { font-family: var(--mono); font-size: 11.5px; background: var(--bg2); border: 1px solid var(--line2); border-radius: var(--r-sm);
+    padding: 7px 9px; white-space: pre-wrap; word-break: break-word; margin: 0; max-height: 180px; overflow: auto; }
+  .muted { color: var(--fg2); }
+  .actions { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
+  .actions .grow { min-width: 8px; }
+
+  .chips { display: flex; gap: 6px; flex-wrap: wrap; }
+  .chip { border: 1px solid var(--line); background: var(--bg2); border-radius: 99px; padding: 2px 10px; font-size: 12px; cursor: pointer; }
+  .chip:hover { border-color: color-mix(in srgb, var(--accent) 50%, var(--line)); color: var(--accent); }
+  textarea { width: 100%; resize: vertical; min-height: 54px; max-height: 220px; padding: 7px 9px; border-radius: var(--r-sm);
+    border: 1px solid var(--line); background: var(--bg); line-height: 1.4; }
+  textarea::placeholder { color: var(--fg3); }
+  .hint { color: var(--fg3); font-size: 11px; }
+  .done-note { display: flex; align-items: center; gap: 8px; color: var(--s-completed); font-weight: 500; animation: rise .35s ease; }
+  .err { color: var(--s-failed); font-size: 12px; white-space: pre-wrap; }
+  @keyframes rise { from { opacity: 0; transform: translateY(3px); } to { opacity: 1; transform: none; } }
+
+  /* lease */
+  .lease { display: flex; align-items: center; gap: 8px; font-size: 11.5px; color: var(--fg2); }
+  .lease .meter { height: 4px; max-width: 160px; }
+  .lease b { font-variant-numeric: tabular-nums; font-weight: 600; color: var(--fg); min-width: 52px; }
+  .lease.low b { color: var(--s-failed); }
+
+  /* issue */
+  .h1 { font-size: 16px; font-weight: 650; letter-spacing: -0.01em; margin: 0; line-height: 1.3; }
+  .md { color: var(--fg2); word-break: break-word; }
+  .md p { margin: 0 0 6px; } .md p:last-child { margin: 0; }
+  .md ul { margin: 0 0 6px; padding-left: 18px; }
+  .md code { font-family: var(--mono); font-size: 11.5px; background: var(--bg3); padding: 0 4px; border-radius: 4px; }
+  .md pre { font-family: var(--mono); font-size: 11.5px; background: var(--bg2); padding: 7px 9px; border-radius: var(--r-sm); overflow: auto; margin: 0 0 6px; }
+  .md.clamp { max-height: 112px; overflow: hidden; -webkit-mask-image: linear-gradient(#000 70%, transparent); mask-image: linear-gradient(#000 70%, transparent); }
+  .stack { display: flex; height: 8px; border-radius: 99px; overflow: hidden; background: var(--bg3); gap: 2px; }
+  .stack > i { background: var(--c); min-width: 3px; transition: flex-grow .4s ease; }
+  .legend { display: flex; gap: 12px; flex-wrap: wrap; font-size: 11.5px; color: var(--fg2); }
+  .legend span { display: inline-flex; align-items: center; gap: 5px; }
+  .legend span::before { content: ""; width: 7px; height: 7px; border-radius: 2px; background: var(--c); }
+
+  .dag { overflow-x: auto; border: 1px solid var(--line2); background: var(--bg2); border-radius: var(--r-md); padding: 8px; }
+  .dag svg { display: block; }
+  .dag .edge { fill: none; stroke: var(--line); stroke-width: 1.5; }
+  .dag .edge.hot { stroke: color-mix(in srgb, var(--s-blocked) 70%, transparent); stroke-dasharray: 4 3; animation: dash 1s linear infinite; }
+  @keyframes dash { to { stroke-dashoffset: -7; } }
+  .node { cursor: pointer; }
+  .node rect { fill: var(--bg); stroke: color-mix(in srgb, var(--c) 55%, var(--line)); stroke-width: 1.2; }
+  .node:hover rect { fill: color-mix(in srgb, var(--c) 10%, var(--bg)); }
+  .node.active rect { animation: glow 1.8s ease-in-out infinite; }
+  @keyframes glow { 50% { stroke-width: 2.6; } }
+  .node circle { fill: var(--c); }
+  .node text { fill: var(--fg); font: 500 11px var(--sans); }
+  .node text.sub { fill: var(--fg3); font: 500 10px var(--mono); }
+
+  .tasks { display: flex; flex-direction: column; border: 1px solid var(--line); border-radius: var(--r-lg); overflow: hidden; }
+  .task { padding: 9px 12px; display: flex; flex-direction: column; gap: 7px; border-top: 1px solid var(--line2); scroll-margin: 12px; }
+  .task:first-child { border-top: 0; }
+  .task.flash { animation: flash 1.2s ease; }
+  @keyframes flash { 0%, 40% { background: var(--accent-soft); } 100% { background: transparent; } }
+  .task .t { font-weight: 550; min-width: 0; flex: 1; word-break: break-word; }
+  .task .id { font-family: var(--mono); font-size: 11px; color: var(--fg3); }
+  details > summary { cursor: pointer; color: var(--fg2); font-size: 12px; list-style: none; }
+  details > summary::-webkit-details-marker { display: none; }
+  details > summary::before { content: "▸"; display: inline-block; width: 12px; transition: transform .15s; }
+  details[open] > summary::before { transform: rotate(90deg); }
+  details > *:not(summary) { margin-top: 6px; }
+
+  .more { align-self: flex-start; }
+  .agent { display: flex; flex-direction: column; gap: 6px; padding: 9px 12px; border-top: 1px solid var(--line2); }
+  .agent:first-child { border-top: 0; }
+  .avatar { width: 20px; height: 20px; border-radius: 50%; display: grid; place-items: center; font-size: 10px; font-weight: 700; color: #fff;
+    background: var(--c); flex: none; }
+  .skeleton { height: 12px; border-radius: 4px; background: linear-gradient(90deg, var(--bg2), var(--bg3), var(--bg2)); background-size: 200% 100%; animation: sk 1.2s infinite; }
+  @keyframes sk { to { background-position: -200% 0; } }
+  @media (prefers-reduced-motion: reduce) { *, *::before { animation: none !important; transition: none !important; } }
+</style>
+</head>
+<body>
+<div class="app" id="app" aria-live="polite"></div>
+<script>
+(() => {
+  "use strict"
+  const CONFIG = JSON.parse(document.getElementById("bord-config").textContent.replace(/^\/\*__BORD_CONFIG__\*\//, ""))
+  const VIEW = CONFIG.view
+  const PROTOCOL_VERSION = "2026-01-26"
+  const REFRESH_MS = { pulse: 20000, issue: 30000, tasks: 30000 }[VIEW] || 30000
+  const app = document.getElementById("app")
+
+  // ── JSON-RPC over postMessage ────────────────────────────────────────────
+  let nextId = 1
+  const pending = new Map()
+  const post = (msg) => window.parent.postMessage(Object.assign({ jsonrpc: "2.0" }, msg), "*")
+  function request(method, params, timeoutMs) {
+    const id = nextId++
+    post({ id, method, params })
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => { if (pending.delete(id)) reject(new Error(method + " timed out")) }, timeoutMs || 60000)
+      pending.set(id, { resolve, reject, timer })
+    })
+  }
+  const notify = (method, params) => post({ method, params: params || {} })
+
+  window.addEventListener("message", (event) => {
+    if (event.source !== window.parent) return
+    const msg = event.data
+    if (!msg || msg.jsonrpc !== "2.0") return
+    if (msg.id != null && !msg.method) {
+      const p = pending.get(msg.id)
+      if (!p) return
+      pending.delete(msg.id); clearTimeout(p.timer)
+      if (msg.error) p.reject(new Error(msg.error.message || "host error"))
+      else p.resolve(msg.result)
+      return
+    }
+    if (msg.method && msg.id != null) {
+      // host → app requests
+      if (msg.method === "ui/resource-teardown" || msg.method === "ping") post({ id: msg.id, result: {} })
+      else post({ id: msg.id, error: { code: -32601, message: "Method not found: " + msg.method } })
+      return
+    }
+    switch (msg.method) {
+      case "ui/notifications/tool-input":
+        S.input = (msg.params && msg.params.arguments) || {}
+        render(); break
+      case "ui/notifications/tool-result":
+        acceptResult(msg.params); break
+      case "ui/notifications/tool-cancelled":
+        if (!S.data) { S.error = "The tool call was cancelled."; render() }
+        break
+      case "ui/notifications/host-context-changed":
+        applyHostContext(Object.assign({}, S.host, msg.params)); break
+    }
+  })
+
+  // ── state ────────────────────────────────────────────────────────────────
+  const S = {
+    host: {}, caps: {}, input: {}, data: null, error: null, fetchedAt: 0, refreshing: false,
+    drafts: {}, busy: {}, done: {}, errors: {}, open: {}, filter: "all", leaseSpan: {}, showAll: {},
+    // answered question cards stay on the pulse until the person sends the follow-up
+    answered: {},
+  }
+
+  function acceptResult(result) {
+    if (!result) return
+    if (result.isError) {
+      const text = (result.content || []).map((c) => c.text || "").filter(Boolean)[0]
+      S.error = text || "bord returned an error."
+    } else {
+      S.error = null
+      S.data = result.structuredContent || parseJsonBlock(result.content) || S.data
+      S.fetchedAt = Date.now()
+      for (const id of Object.keys(S.answered)) if (S.done["resume:" + id]) delete S.answered[id]
+    }
+    render()
+  }
+  function parseJsonBlock(content) {
+    for (const c of content || []) {
+      if (c.type !== "text" || !c.text || c.text[0] !== "{") continue
+      try { return JSON.parse(c.text) } catch {}
+    }
+    return null
+  }
+
+  function applyHostContext(ctx) {
+    S.host = ctx || {}
+    const root = document.documentElement
+    if (S.host.theme) root.setAttribute("data-theme", S.host.theme)
+    const vars = S.host.styles && S.host.styles.variables
+    if (vars) for (const [k, v] of Object.entries(vars)) if (v) root.style.setProperty(k, v)
+    const fonts = S.host.styles && S.host.styles.css && S.host.styles.css.fonts
+    if (fonts && !document.getElementById("host-fonts")) {
+      const style = document.createElement("style"); style.id = "host-fonts"; style.textContent = fonts
+      document.head.appendChild(style)
+    }
+    render()
+  }
+
+  // ── host actions ─────────────────────────────────────────────────────────
+  async function callTool(name, args) {
+    const result = await request("tools/call", { name, arguments: args || {} }, 10 * 60 * 1000)
+    if (result && result.isError) {
+      const text = (result.content || []).map((c) => c.text || "").filter(Boolean)[0]
+      throw new Error(text || name + " failed")
+    }
+    return result
+  }
+  const canMessage = () => !!S.caps.message
+  async function sendMessage(text) {
+    const r = await request("ui/message", { role: "user", content: [{ type: "text", text }] }, 10 * 60 * 1000)
+    if (r && r.isError) throw new Error("The host did not post the message.")
+  }
+  function updateContext(text) {
+    if (!S.caps.updateModelContext) return
+    request("ui/update-model-context", { content: [{ type: "text", text }] }).catch(() => {})
+  }
+  function openUrl(path) {
+    const base = (CONFIG.webUrl || "").replace(/\/+$/, "")
+    if (!base) return
+    const url = base + path
+    request("ui/open-link", { url }).catch(() => { try { window.open(url, "_blank", "noopener") } catch {} })
+  }
+  async function refresh() {
+    if (S.refreshing) return
+    const tool = { pulse: "get_pulse", issue: "get_issue", tasks: "list_tasks" }[VIEW]
+    if ((VIEW === "issue" || VIEW === "tasks") && !S.input.issue && !(S.data && issueKeyOf())) return
+    const args = Object.assign({}, S.input)
+    if (VIEW !== "pulse" && !args.issue) args.issue = issueKeyOf()
+    S.refreshing = true; render()
+    try { acceptResult(await callTool(tool, args)) }
+    catch (e) { S.error = e.message; render() }
+    finally { S.refreshing = false; render() }
+  }
+  async function toggleFullscreen() {
+    const next = S.host.displayMode === "fullscreen" ? "inline" : "fullscreen"
+    try {
+      const r = await request("ui/request-display-mode", { mode: next })
+      S.host.displayMode = (r && r.mode) || next; render()
+    } catch {}
+  }
+
+  // run an action keyed by `key`: tracks busy/done/error per card
+  async function act(key, fn, doneText) {
+    S.busy[key] = true; S.errors[key] = null; render()
+    try { await fn(); S.done[key] = doneText || "Done" }
+    catch (e) { S.errors[key] = e.message || String(e) }
+    finally { S.busy[key] = false; render() }
+  }
+
+  // ── helpers ──────────────────────────────────────────────────────────────
+  const inlineMd = (s) => esc(s).replace(/`([^`]+)`/g, '<code class="ic">$1</code>')
+  const esc = (s) => String(s == null ? "" : s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]))
+  const ICON = {
+    refresh: '<svg class="i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg>',
+    expand: '<svg class="i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7"/></svg>',
+    shrink: '<svg class="i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 14h6v6M20 10h-6V4M14 10l7-7M3 21l7-7"/></svg>',
+    out: '<svg class="i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M7 17 17 7M8 7h9v9"/></svg>',
+    check: '<svg class="i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg>',
+    bolt: '<svg class="i" viewBox="0 0 24 24" fill="currentColor"><path d="M13 2 4 14h7l-1 8 9-12h-7z"/></svg>',
+    send: '<svg class="i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 2 11 13M22 2l-7 20-4-9-9-4z"/></svg>',
+  }
+  const STATE_LABEL = { waiting: "Waiting", ready: "Ready", claimed: "Working", blocked: "Needs input", completed: "Done", failed: "Failed", canceled: "Canceled" }
+  const ISSUE_STATE = { backlog: ["Backlog", "--s-waiting"], todo: ["Todo", "--s-waiting"], in_progress: ["In progress", "--s-claimed"], in_review: ["In review", "--s-ready"], done: ["Done", "--s-completed"], canceled: ["Canceled", "--s-canceled"] }
+  const PRIORITY = { urgent: "Urgent", high: "High", medium: "Medium", low: "Low", none: "" }
+  const KIND = { question: ["Question", "--k-question", "Questions"], approval: ["Approval", "--k-approval", "Approvals"], review: ["Review", "--k-review", "Review"], failed: ["Failed", "--k-failed", "Failed"] }
+
+  const taskTitle = (text) => {
+    const line = String(text || "").split("\n").find((l) => l.trim()) || "(no text)"
+    return line.replace(/^#+\s*/, "").replace(/^[-*]\s+\[.\]\s*/, "").trim()
+  }
+  const taskBody = (text) => {
+    const lines = String(text || "").split("\n"); const i = lines.findIndex((l) => l.trim())
+    return lines.slice(i + 1).join("\n").trim()
+  }
+  function ago(iso) {
+    const s = Math.max(0, Math.round((Date.now() - Date.parse(iso)) / 1000))
+    if (s < 45) return "just now"
+    if (s < 3600) return Math.round(s / 60) + "m ago"
+    if (s < 86400) return Math.round(s / 3600) + "h ago"
+    return Math.round(s / 86400) + "d ago"
+  }
+  function left(untilIso) {
+    const s = Math.round((Date.parse(untilIso) - Date.now()) / 1000)
+    if (s <= 0) return "expired"
+    const m = Math.floor(s / 60), r = s % 60
+    return (m ? m + "m " : "") + String(r).padStart(m ? 2 : 1, "0") + "s"
+  }
+  function leaseFrac(taskId, untilIso) {
+    const remaining = Math.max(0, (Date.parse(untilIso) - Date.now()) / 1000)
+    const span = (S.leaseSpan[taskId] = Math.max(S.leaseSpan[taskId] || 0, remaining, 60))
+    return Math.max(0, Math.min(1, remaining / span))
+  }
+  const actorName = (a) => (a ? a.displayName || a.agentName || a.username || a.name : "someone")
+  const initials = (name) => String(name || "?").replace(/ via .*/, "").slice(0, 2).toUpperCase()
+  const hue = (name) => { let h = 0; for (const c of String(name)) h = (h * 31 + c.charCodeAt(0)) % 360; return "hsl(" + h + " 55% 52%)" }
+  function issueKeyOf() {
+    const d = S.data
+    if (!d) return S.input.issue
+    if (d.issue && d.issue.key) return d.issue.key
+    return S.input.issue
+  }
+
+  function md(src) {
+    const parts = String(src || "").split(/```[a-z]*\n?/)
+    let out = ""
+    parts.forEach((part, i) => {
+      if (i % 2) { out += "<pre>" + esc(part.replace(/\n$/, "")) + "</pre>"; return }
+      for (const block of part.split(/\n{2,}/)) {
+        const lines = block.split("\n").filter((l) => l.trim())
+        if (!lines.length) continue
+        const inline = (t) => esc(t).replace(/`([^`]+)`/g, "<code>$1</code>").replace(/\*\*([^*]+)\*\*/g, "<b>$1</b>")
+        if (lines.every((l) => /^\s*[-*]\s+/.test(l))) out += "<ul>" + lines.map((l) => "<li>" + inline(l.replace(/^\s*[-*]\s+(\[.\]\s*)?/, "")) + "</li>").join("") + "</ul>"
+        else out += "<p>" + lines.map((l) => inline(l.replace(/^#+\s*/, ""))).join("<br>") + "</p>"
+      }
+    })
+    return out
+  }
+
+  // ── shared pieces ────────────────────────────────────────────────────────
+  function header(title, sub, openPath) {
+    const fresh = S.fetchedAt && Date.now() - S.fetchedAt < REFRESH_MS * 2
+    const modes = S.host.availableDisplayModes || []
+    const full = S.host.displayMode === "fullscreen"
+    return '<header class="hd">' +
+      '<span class="mark" aria-hidden="true">b</span>' +
+      '<span class="crumb grow">' + esc(title) + (sub ? "<small>" + esc(sub) + "</small>" : "") + "</span>" +
+      (S.fetchedAt ? '<span class="live' + (fresh ? "" : " stale") + '" data-ago="' + S.fetchedAt + '"><i></i><span>' + updatedText() + "</span></span>" : "") +
+      '<button class="btn icon ghost' + (S.refreshing ? " spin" : "") + '" data-act="refresh" title="Refresh" aria-label="Refresh">' + ICON.refresh + "</button>" +
+      (modes.includes("fullscreen") ? '<button class="btn icon ghost" data-act="fullscreen" title="' + (full ? "Exit full screen" : "Full screen") + '" aria-label="Toggle full screen">' + (full ? ICON.shrink : ICON.expand) + "</button>" : "") +
+      (CONFIG.webUrl && openPath ? '<button class="btn" data-act="open" data-path="' + esc(openPath) + '">Open in bord ' + ICON.out + "</button>" : "") +
+      "</header>"
+  }
+  const updatedText = () => { const s = Math.round((Date.now() - S.fetchedAt) / 1000); return s < 5 ? "live" : "updated " + (s < 60 ? s + "s" : Math.round(s / 60) + "m") + " ago" }
+
+  function leaseRow(task, hideName) {
+    if (!task.claim) return ""
+    const frac = leaseFrac(task.id, task.claim.until)
+    const low = Date.parse(task.claim.until) - Date.now() < 60000
+    return '<div class="lease' + (low ? " low" : "") + '" data-lease="' + esc(task.id) + '" data-until="' + esc(task.claim.until) + '">' +
+      (hideName ? '<span class="hint">lease</span>' : '<span class="avatar" style="--c:' + hue(actorName(task.claim.claimedBy)) + '">' + esc(initials(actorName(task.claim.claimedBy))) + "</span>" +
+      "<span>" + esc(actorName(task.claim.claimedBy)) + "</span>") +
+      '<span class="meter" style="--c:var(' + (low ? "--s-failed" : "--s-claimed") + ')"><i style="width:' + (frac * 100).toFixed(1) + '%"></i></span>' +
+      "<b>" + left(task.claim.until) + "</b></div>"
+  }
+
+  // The human-answers-agent box: chips + textarea + answer & unblock.
+  function answerBox(task, issueKey) {
+    const k = "answer:" + task.id
+    if (S.done[k]) {
+      return '<div class="done-note">' + ICON.check + "Answered — task is ready for an agent again.</div>" +
+        (canMessage() && !S.done["resume:" + task.id] ? '<div class="actions"><button class="btn primary" data-act="resume" data-task="' + esc(task.id) + '" data-issue="' + esc(issueKey) + '"' + (S.busy["resume:" + task.id] ? " disabled" : "") + ">" + ICON.send + "Tell the agent to continue</button></div>" : "") +
+        (S.done["resume:" + task.id] ? '<div class="hint">Sent to the agent in this thread.</div>' : "")
+    }
+    const suggestions = suggest(task.blocked && task.blocked.reason)
+    return '<div class="chips">' + suggestions.map((s) => '<button class="chip" data-act="chip" data-key="' + esc(k) + '" data-text="' + esc(s) + '">' + esc(s) + "</button>").join("") + "</div>" +
+      '<textarea data-key="' + esc(k) + '" rows="2" placeholder="Answer the agent… (⌘/Ctrl+Enter to send)">' + esc(S.drafts[k] || "") + "</textarea>" +
+      '<div class="actions"><button class="btn primary" data-act="answer" data-task="' + esc(task.id) + '" data-issue="' + esc(issueKey) + '"' + (S.busy[k] || !(S.drafts[k] || "").trim() ? " disabled" : "") + ">" +
+      (S.busy[k] ? "Sending…" : "Answer &amp; unblock") + '</button><span class="hint">Posts in the task thread and puts it back in the ready queue.</span></div>' +
+      (S.errors[k] ? '<div class="err">' + esc(S.errors[k]) + "</div>" : "")
+  }
+  // Pull explicit options out of the question ("A or B?", "1) …"), else sensible defaults.
+  function suggest(question) {
+    const q = String(question || "")
+    const numbered = [...q.matchAll(/(?:^|\s)(?:\(?[a-c1-3][).:])\s*([^;\n?]{3,60})/gi)].map((m) => m[1].trim())
+    if (numbered.length >= 2) return numbered.slice(0, 3)
+    const m = q.match(/(?:should|do|can|is)\b[^?]*?\b([^,?]{3,48}?)\s*,?\s+or\s+([^?]{3,48})\?/i)
+    if (m) return [cap(m[1].replace(/^(it|we|you|the)\s+(be\s+)?/i, "")), cap(m[2].replace(/^(it|we|you|the)\s+(be\s+)?/i, "")), "Your call — pick the safer one"]
+    return ["Yes, go ahead", "No — keep the current behaviour", "Your call — explain the trade-off in the result"]
+  }
+  const cap = (s) => { s = String(s).trim().replace(/[`"]/g, ""); return s.charAt(0).toUpperCase() + s.slice(1) }
+
+  // A message to the agent in this thread. Collapsed to one button until opened;
+  // `quick` sends without text (the box only adds optional guidance).
+  function messageBox(k, placeholder, button, hint, opts) {
+    opts = opts || {}
+    if (S.done[k]) return '<div class="done-note">' + ICON.check + esc(S.done[k]) + "</div>"
+    if (!S.open["box:" + k]) {
+      return '<div class="actions">' + (opts.lead || "") +
+        (opts.quick
+          ? '<button class="btn" data-act="msg" data-key="' + esc(k) + '"' + (S.busy[k] || !canMessage() ? " disabled" : "") + ">" + ICON.send + esc(S.busy[k] ? "Sending…" : button) + '</button><button class="btn ghost" data-act="toggle" data-open="box:' + esc(k) + '">Add guidance…</button>'
+          : '<button class="btn" data-act="toggle" data-open="box:' + esc(k) + '"' + (canMessage() ? "" : " disabled") + ">" + esc(button) + "…</button>") +
+        "</div>" + (S.errors[k] ? '<div class="err">' + esc(S.errors[k]) + "</div>" : "")
+    }
+    return '<textarea data-key="' + esc(k) + '" rows="2" placeholder="' + esc(placeholder) + '">' + esc(S.drafts[k] || "") + "</textarea>" +
+      '<div class="actions"><button class="btn primary" data-act="msg" data-key="' + esc(k) + '"' + (S.busy[k] || !canMessage() ? " disabled" : "") + ">" + ICON.send + esc(S.busy[k] ? "Sending…" : button) + "</button>" +
+      (hint ? '<span class="hint">' + esc(hint) + "</span>" : "") + "</div>" +
+      (S.errors[k] ? '<div class="err">' + esc(S.errors[k]) + "</div>" : "")
+  }
+
+  // ── pulse view ───────────────────────────────────────────────────────────
+  function renderPulse(p) {
+    const s = p.summary
+    const stat = (n, label, c, hot) => '<div class="stat' + (hot && n > 0 ? " hot" : "") + '" style="--c:var(' + c + ')"><b>' + n + "</b><span>" + label + "</span></div>"
+    const flowC = s.autonomyPercent >= 80 ? "--s-completed" : s.autonomyPercent >= 50 ? "--s-blocked" : "--s-failed"
+    const counts = { all: p.attention.length, question: 0, approval: 0, review: 0, failed: 0 }
+    for (const a of p.attention) counts[a.kind]++
+    const kept = Object.values(S.answered).filter((a) => !p.attention.some((x) => x.id === a.id))
+    const list = kept.concat(p.attention).filter((a) => S.filter === "all" || a.kind === S.filter)
+    const limit = S.showAll.attention ? list.length : 4
+    const active = p.agents.filter((a) => a.active.length)
+
+    return header("Fleet pulse", s.activeLeases + " working · " + p.attention.length + " waiting on you", "/focus") +
+      '<div class="stats">' +
+        stat(s.activeLeases, "Working", "--s-claimed", true) +
+        stat(s.blockedQuestions, "Questions", "--k-question", true) +
+        stat(s.awaitingApproval, "Approvals", "--k-approval", true) +
+        stat(s.readyReview, "Review", "--k-review", true) +
+        stat(s.failedTasks, "Failed", "--k-failed", true) +
+        stat(s.readyTasks, "Ready", "--s-ready", false) +
+      "</div>" +
+      '<div class="flow"><span>Fleet flow</span><span class="meter" style="--c:var(' + flowC + ')"><i style="width:' + s.autonomyPercent + '%"></i></span><b>' + s.autonomyPercent + "%</b>" +
+        '<span class="hint">' + s.completedTasks + " done · " + s.waitingTasks + " waiting</span></div>" +
+
+      '<section class="sec"><div class="sec-h"><h3>Needs you</h3><span class="count">' + p.attention.length + '</span><span class="grow"></span>' +
+        (p.attention.length ? '<div class="seg" role="group" aria-label="Filter">' + ["all", "question", "approval", "review", "failed"].filter((k) => k === "all" || counts[k]).map((k) =>
+          '<button data-act="filter" data-kind="' + k + '" aria-pressed="' + (S.filter === k) + '">' + (k === "all" ? "All" : KIND[k][2]) + "<b>" + counts[k] + "</b></button>").join("") + "</div>" : "") +
+      "</div>" +
+      (list.length ? list.slice(0, limit).map(attentionCard).join("") : '<div class="empty good">Nothing is waiting on you. The fleet is flowing.</div>') +
+      (list.length > limit ? '<button class="btn ghost more" data-act="more" data-which="attention">Show ' + (list.length - limit) + " more</button>" : "") +
+      "</section>" +
+
+      '<section class="sec"><div class="sec-h"><h3>Agents at work</h3><span class="count">' + active.length + "</span></div>" +
+      (active.length ? '<div class="card">' + active.map((a) =>
+        '<div class="agent"><div class="row nw"><span class="avatar" style="--c:' + hue(actorName(a.actor)) + '">' + esc(initials(actorName(a.actor))) + '</span><span class="title">' + esc(actorName(a.actor)) + '</span><span class="meta">' + a.completedCount + " done" + (a.failedCount ? " · " + a.failedCount + " failed" : "") + (a.blockedCount ? " · " + a.blockedCount + " asking" : "") + "</span></div>" +
+        a.active.map((x) => '<div class="row nw"><span class="key" data-act="open" data-path="/issues/' + esc(x.issue.key) + '">' + esc(x.issue.key) + '</span><span class="title muted" style="font-weight:500">' + esc(taskTitle(x.task.text)) + "</span></div>" + leaseRow(x.task, true)).join("") +
+        "</div>").join("") + "</div>" : '<div class="empty">No agent holds a lease right now.</div>') +
+      "</section>" +
+
+      '<section class="sec"><div class="sec-h"><h3>Next up · highest leverage</h3><span class="count">' + p.readyQueue.length + "</span></div>" +
+      (p.readyQueue.length ? '<div class="card">' + p.readyQueue.slice(0, S.showAll.ready ? 20 : 4).map((r) => {
+        const k = "dispatch:" + r.task.id
+        return '<div class="agent"><div class="row nw"><span class="key" data-act="open" data-path="/issues/' + esc(r.issue.key) + '">' + esc(r.issue.key) + '</span><span class="title" style="font-weight:500">' + esc(taskTitle(r.task.text)) + "</span>" +
+          (r.downstreamCount ? '<span class="lev">' + ICON.bolt.replace('class="i"', 'class="i" style="width:10px;height:10px;vertical-align:-1px"') + " unlocks " + r.downstreamCount + "</span>" : "") +
+          (S.done[k] ? '<span class="meta" style="color:var(--s-completed)">Handed off</span>' :
+            '<button class="btn" data-act="dispatch" data-task="' + esc(r.task.id) + '" data-issue="' + esc(r.issue.key) + '" data-title="' + esc(taskTitle(r.task.text)) + '"' + (S.busy[k] || !canMessage() ? " disabled" : "") + ">Hand to agent</button>") +
+          "</div></div>"
+      }).join("") + "</div>" : '<div class="empty">The ready queue is empty.</div>') +
+      (p.readyQueue.length > 4 && !S.showAll.ready ? '<button class="btn ghost more" data-act="more" data-which="ready">Show ' + (Math.min(20, p.readyQueue.length) - 4) + " more</button>" : "") +
+      "</section>"
+  }
+
+  function attentionCard(a) {
+    const [label, c] = KIND[a.kind]
+    const t = a.task
+    let body = ""
+    if (a.kind === "question" && t) {
+      body = '<div class="quote" style="--c:var(' + c + ')">' + inlineMd(t.blocked ? t.blocked.reason : "") + "</div>" +
+        '<div class="hint">' + esc(taskTitle(t.text)) + "</div>" + answerBox(t, a.issue.key)
+    } else if (a.kind === "approval" && t) {
+      body = '<div class="quote" style="--c:var(' + c + ')">' + esc(taskTitle(t.text)) + "</div>" +
+        '<div class="actions"><button class="btn primary" data-act="open" data-path="/focus">Review &amp; approve in bord ' + ICON.out + '</button><span class="hint">Approving is a person-only action; agent keys can\'t.</span></div>'
+    } else if (a.kind === "review") {
+      const proofs = a.completedTasks || []
+      body = (proofs.length ? '<details' + (S.open["proof:" + a.id] ? " open" : "") + ' data-open="proof:' + esc(a.id) + '"><summary>' + proofs.length + " completed task" + (proofs.length === 1 ? "" : "s") + " with proof</summary>" +
+        proofs.slice(0, 5).map((x) => '<div class="hint" style="margin-top:6px">' + esc(taskTitle(x.text)) + '</div><pre class="proof">' + esc(x.result || "(no result note)") + "</pre>").join("") + "</details>" : "") +
+        messageBox("changes:" + a.issue.key, "What should change? The agent in this thread picks it up…", "Request changes", "",
+          { lead: '<button class="btn" data-act="open" data-path="/issues/' + esc(a.issue.key) + '">Accept in bord ' + ICON.out + "</button>" })
+    } else if (a.kind === "failed" && t) {
+      body = '<div class="quote" style="--c:var(' + c + ')">' + esc(t.reason || "No reason given.") + "</div>" +
+        '<div class="hint">' + esc(taskTitle(t.text)) + "</div>" +
+        messageBox("retry:" + t.id, "Guidance for the retry (optional)…", "Ask agent to retry", "", { quick: true })
+    }
+    return '<article class="card kind" style="--c:var(' + c + ')"><div class="card-b">' +
+      '<div class="row nw"><span class="pill" style="--c:var(' + c + ')">' + label + '</span><span class="key" data-act="open" data-path="/issues/' + esc(a.issue.key) + '">' + esc(a.issue.key) + '</span><span class="title">' + esc(a.issue.title) + "</span>" +
+      (a.leverage ? '<span class="lev" title="Tasks this unblocks downstream">' + ICON.bolt.replace('class="i"', 'class="i" style="width:10px;height:10px;vertical-align:-1px"') + " unblocks " + a.leverage + "</span>" : "") +
+      '<span class="meta">' + ago(a.waitingSince) + "</span></div>" + body + "</div></article>"
+  }
+
+  // ── issue / tasks views ──────────────────────────────────────────────────
+  function renderIssue(d) {
+    const issue = d.issue
+    const tasks = (d.tasks && d.tasks.items) || []
+    const [stLabel, stC] = ISSUE_STATE[issue.state] || [issue.state, "--s-waiting"]
+    const descOpen = !!S.open.desc
+    const desc = (issue.description || "").trim()
+    return header(issue.key, issue.projectKey + " · " + (tasks.length ? tasks.filter((t) => t.state === "completed").length + "/" + tasks.filter((t) => t.state !== "canceled").length + " tasks" : "no tasks yet"), "/issues/" + issue.key) +
+      '<div class="sec" style="gap:6px">' +
+        '<div class="row"><span class="pill" style="--c:var(' + stC + ')">' + esc(stLabel) + "</span>" +
+          (PRIORITY[issue.priority] ? '<span class="pill flat" style="--c:var(' + (issue.priority === "urgent" ? "--s-failed" : issue.priority === "high" ? "--s-blocked" : "--s-waiting") + ')">' + PRIORITY[issue.priority] + "</span>" : "") +
+          (issue.needsInput ? '<span class="pill" style="--c:var(--k-question)">Needs input</span>' : "") +
+          (issue.estimate ? '<span class="tag">' + issue.estimate + " pt</span>" : "") +
+          issue.labels.map((l) => '<span class="tag">' + esc(l) + "</span>").join("") +
+          (issue.dueDate ? '<span class="meta">due ' + esc(issue.dueDate) + "</span>" : "") +
+        "</div>" +
+        '<h1 class="h1">' + esc(issue.title) + "</h1>" +
+        (desc ? '<div class="md' + (descOpen || desc.length < 280 ? "" : " clamp") + '">' + md(desc) + "</div>" +
+          (desc.length >= 280 ? '<button class="btn ghost more" data-act="toggle" data-open="desc">' + (descOpen ? "Show less" : "Show more") + "</button>" : "") : "") +
+      "</div>" +
+      tasksSection(tasks, issue.key, d.tasks && d.tasks.nextCursor) +
+      relationsSection(d.relations) +
+      (d.unavailable && d.unavailable.length ? '<div class="hint">Unavailable: ' + esc(d.unavailable.join("; ")) + "</div>" : "")
+  }
+
+  function renderTasks(page) {
+    const key = S.input.issue || ""
+    return header(key ? key + " tasks" : "Tasks", page.items.length + " shown", key ? "/issues/" + key : "") + tasksSection(page.items, key, page.nextCursor)
+  }
+
+  function relationsSection(rel) {
+    const items = (rel && rel.items) || (Array.isArray(rel) ? rel : [])
+    if (!items.length) return ""
+    const label = { blocks: "Blocks", blocked_by: "Blocked by", relates_to: "Related", duplicate_of: "Duplicate of", duplicated_by: "Duplicated by" }
+    return '<section class="sec"><div class="sec-h"><h3>Relations</h3><span class="count">' + items.length + "</span></div>" +
+      '<div class="card"><div class="card-b" style="gap:6px">' + items.map((r) => {
+        const [st, c] = ISSUE_STATE[r.issue.state] || [r.issue.state, "--s-waiting"]
+        return '<div class="row nw"><span class="meta" style="min-width:78px">' + esc(label[r.type] || r.type) + '</span><span class="key" data-act="open" data-path="/issues/' + esc(r.issue.key) + '">' + esc(r.issue.key) + '</span><span class="title" style="font-weight:500">' + esc(r.issue.title) + '</span><span class="pill" style="--c:var(' + c + ')">' + esc(st) + "</span></div>"
+      }).join("") + "</div></div></section>"
+  }
+
+  function tasksSection(tasks, issueKey, nextCursor) {
+    const live = tasks.filter((t) => t.state !== "canceled")
+    if (!tasks.length) return '<div class="empty">No tasks yet. Ask the agent to break this issue down.</div>'
+    const order = ["completed", "claimed", "ready", "blocked", "waiting", "failed"]
+    const n = {}; for (const t of live) n[t.state] = (n[t.state] || 0) + 1
+    const stack = '<div class="stack" role="img" aria-label="Task progress">' + order.filter((s) => n[s]).map((s) => '<i style="--c:var(--s-' + s + ');flex-grow:' + n[s] + '" title="' + STATE_LABEL[s] + ": " + n[s] + '"></i>').join("") + "</div>" +
+      '<div class="legend">' + order.filter((s) => n[s]).map((s) => '<span style="--c:var(--s-' + s + ')">' + STATE_LABEL[s] + " " + n[s] + "</span>").join("") + "</div>"
+    const hasGraph = tasks.some((t) => t.needs && t.needs.length)
+    // blocked / claimed first: what needs a person or is moving now
+    const rank = { blocked: 0, failed: 1, claimed: 2, ready: 3, waiting: 4, completed: 5, canceled: 6 }
+    const sorted = tasks.slice().sort((a, b) => (rank[a.state] - rank[b.state]) || (Number(a.id) - Number(b.id)))
+    return '<section class="sec"><div class="sec-h"><h3>Tasks</h3><span class="count">' + live.length + "</span></div>" + stack +
+      (hasGraph ? dag(tasks) : "") +
+      '<div class="tasks">' + sorted.map((t) => taskRow(t, issueKey)).join("") + "</div>" +
+      (nextCursor ? '<div class="hint">More tasks on the next page — open the issue in bord to see them all.</div>' : "") +
+      "</section>"
+  }
+
+  function taskRow(t, issueKey) {
+    const c = "--s-" + t.state
+    const body = taskBody(t.text)
+    let extra = ""
+    if (t.state === "blocked" && t.blocked) extra = '<div class="quote" style="--c:var(--k-question)">' + inlineMd(t.blocked.reason) + "</div>" + answerBox(t, issueKey)
+    else if (t.state === "claimed") extra = leaseRow(t)
+    else if (t.state === "completed" && t.result) extra = '<details' + (S.open["res:" + t.id] ? " open" : "") + ' data-open="res:' + esc(t.id) + '"><summary>Proof</summary><pre class="proof">' + esc(t.result) + "</pre></details>"
+    else if (t.state === "failed") extra = '<div class="quote" style="--c:var(--s-failed)">' + esc(t.reason || "No reason given.") + "</div>" + messageBox("retry:" + t.id, "Guidance for the retry (optional)…", "Ask agent to retry", "", { quick: true })
+    else if (t.state === "ready") {
+      const k = "dispatch:" + t.id
+      extra = '<div class="actions">' + (S.done[k] ? '<span class="done-note">' + ICON.check + "Handed to the agent</span>" :
+        '<button class="btn" data-act="dispatch" data-task="' + esc(t.id) + '" data-issue="' + esc(issueKey) + '" data-title="' + esc(taskTitle(t.text)) + '"' + (S.busy[k] || !canMessage() ? " disabled" : "") + ">Hand to agent</button>") + "</div>"
+    }
+    const needs = t.needs && t.needs.length ? '<span class="meta">after ' + t.needs.map((x) => '<a href="#t-' + esc(x) + '" data-act="jump" data-task="' + esc(x) + '" style="color:inherit">#' + esc(x) + "</a>").join(", ") + "</span>" : ""
+    return '<div class="task" id="t-' + esc(t.id) + '">' +
+      '<div class="row nw"><span class="pill" style="--c:var(' + c + ')">' + (STATE_LABEL[t.state] || t.state) + '</span><span class="t">' + esc(taskTitle(t.text)) + '</span><span class="id">#' + esc(t.id) + "</span></div>" +
+      ((needs || t.awaitingApproval || body) ? '<div class="row">' + needs + (t.awaitingApproval ? '<span class="pill" style="--c:var(--k-approval)">Awaiting approval</span>' : "") + "</div>" : "") +
+      (body ? '<details' + (S.open["body:" + t.id] ? " open" : "") + ' data-open="body:' + esc(t.id) + '"><summary>Instructions</summary><div class="md">' + md(body) + "</div></details>" : "") +
+      extra + "</div>"
+  }
+
+  // Dependency graph: columns by depth along `needs`, edges as curves.
+  function dag(tasks) {
+    const byId = new Map(tasks.map((t) => [t.id, t]))
+    const depth = new Map()
+    const visit = (t, seen) => {
+      if (depth.has(t.id)) return depth.get(t.id)
+      if (seen.has(t.id)) return 0
+      seen.add(t.id)
+      const d = Math.max(-1, ...t.needs.filter((x) => byId.has(x)).map((x) => visit(byId.get(x), seen))) + 1
+      depth.set(t.id, d); return d
+    }
+    tasks.forEach((t) => visit(t, new Set()))
+    const cols = []
+    for (const t of tasks) (cols[depth.get(t.id)] = cols[depth.get(t.id)] || []).push(t)
+    const W = 150, H = 34, GX = 34, GY = 10, P = 2
+    const pos = new Map()
+    cols.forEach((col, ci) => col.forEach((t, ri) => pos.set(t.id, { x: P + ci * (W + GX), y: P + ri * (H + GY) })))
+    const width = P * 2 + cols.length * W + (cols.length - 1) * GX
+    const height = P * 2 + Math.max(...cols.map((c) => c.length)) * (H + GY) - GY
+    let edges = "", nodes = ""
+    for (const t of tasks) for (const need of t.needs) {
+      const a = pos.get(need), b = pos.get(t.id); if (!a || !b) continue
+      const x1 = a.x + W, y1 = a.y + H / 2, x2 = b.x, y2 = b.y + H / 2, mx = (x1 + x2) / 2
+      const hot = byId.get(need).state === "blocked" || byId.get(need).state === "claimed"
+      edges += '<path class="edge' + (hot ? " hot" : "") + '" d="M' + x1 + " " + y1 + " C" + mx + " " + y1 + " " + mx + " " + y2 + " " + x2 + " " + y2 + '"/>'
+    }
+    for (const t of tasks) {
+      const p = pos.get(t.id); const title = taskTitle(t.text)
+      nodes += '<g class="node' + (t.state === "claimed" || t.state === "blocked" ? " active" : "") + '" style="--c:var(--s-' + t.state + ')" transform="translate(' + p.x + " " + p.y + ')" data-act="jump" data-task="' + esc(t.id) + '" tabindex="0" role="button" aria-label="' + esc("#" + t.id + " " + title + ", " + (STATE_LABEL[t.state] || t.state)) + '">' +
+        "<title>" + esc(title) + "</title>" +
+        '<rect width="' + W + '" height="' + H + '" rx="7"/><circle cx="12" cy="' + H / 2 + '" r="4"/>' +
+        '<text x="22" y="14">' + esc(title.length > 19 ? title.slice(0, 18) + "…" : title) + '</text><text class="sub" x="22" y="27">#' + esc(t.id) + " · " + esc(STATE_LABEL[t.state] || t.state) + "</text></g>"
+    }
+    return '<div class="dag"><svg width="' + width + '" height="' + height + '" viewBox="0 0 ' + width + " " + height + '" role="group" aria-label="Task dependency graph">' + edges + nodes + "</svg></div>"
+  }
+
+  // ── render ───────────────────────────────────────────────────────────────
+  function render() {
+    // keep focus and caret across re-renders (live refresh while someone types)
+    const active = document.activeElement
+    const focusKey = active && active.dataset ? active.dataset.key : null
+    const sel = focusKey && active.tagName === "TEXTAREA" ? [active.selectionStart, active.selectionEnd] : null
+
+    let html
+    if (S.error && !S.data) html = header("bord", "", "") + '<div class="empty err">' + esc(S.error) + "</div>"
+    else if (!S.data) html = header({ pulse: "Fleet pulse", issue: S.input.issue || "Issue", tasks: (S.input.issue || "") + " tasks" }[VIEW], "loading…", "") +
+      '<div class="sec"><div class="skeleton" style="width:60%"></div><div class="skeleton" style="width:90%"></div><div class="skeleton" style="width:75%"></div></div>'
+    else if (VIEW === "pulse" && S.data.summary) html = renderPulse(S.data)
+    else if (VIEW === "issue" && S.data.issue) html = renderIssue(S.data)
+    else if (VIEW === "tasks" && Array.isArray(S.data.items)) html = renderTasks(S.data)
+    else html = header("bord", "", "") + '<div class="empty">Nothing to show for this result.</div>'
+    if (S.error && S.data) html += '<div class="err">' + esc(S.error) + "</div>"
+    app.innerHTML = html
+
+    if (focusKey) {
+      const el = app.querySelector('textarea[data-key="' + CSS.escape(focusKey) + '"]')
+      if (el) { el.focus(); if (sel) el.setSelectionRange(sel[0], sel[1]) }
+    }
+  }
+
+  // live tick: lease countdowns and "updated Xs ago" without re-rendering
+  setInterval(() => {
+    for (const el of app.querySelectorAll("[data-lease]")) {
+      const until = el.dataset.until
+      el.querySelector("b").textContent = left(until)
+      el.querySelector(".meter > i").style.width = (leaseFrac(el.dataset.lease, until) * 100).toFixed(1) + "%"
+      el.classList.toggle("low", Date.parse(until) - Date.now() < 60000)
+    }
+    const live = app.querySelector("[data-ago] span")
+    if (live) live.textContent = updatedText()
+  }, 1000)
+
+  // Auto refresh only while the card is on screen, someone touched it recently,
+  // and nobody is mid-sentence. Old cards further up a long thread stay quiet.
+  const IDLE_STOP_MS = 15 * 60 * 1000
+  let onScreen = true
+  let lastTouch = Date.now()
+  try {
+    // With the implicit root this measures against the top-level viewport, so a
+    // card scrolled out of view in the host's thread counts as off screen.
+    new IntersectionObserver((entries) => { onScreen = entries.some((e) => e.isIntersecting) }).observe(document.body)
+  } catch {}
+  for (const type of ["pointerdown", "keydown", "focusin"]) window.addEventListener(type, () => { lastTouch = Date.now() }, true)
+  setInterval(() => {
+    if (document.hidden || !onScreen || Date.now() - lastTouch > IDLE_STOP_MS) return
+    if (!S.data || !S.caps.serverTools) return
+    const a = document.activeElement
+    if (a && a.tagName === "TEXTAREA" && a.value.trim()) return
+    refresh()
+  }, REFRESH_MS)
+
+  // ── events ───────────────────────────────────────────────────────────────
+  app.addEventListener("input", (e) => {
+    const k = e.target.dataset && e.target.dataset.key
+    if (!k) return
+    const had = !!(S.drafts[k] || "").trim()
+    S.drafts[k] = e.target.value
+    if (had !== !!e.target.value.trim()) render()
+  })
+  app.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && (e.metaKey || e.ctrlKey) && e.target.tagName === "TEXTAREA") {
+      e.preventDefault()
+      const next = e.target.nextElementSibling
+      const btn = next && next.querySelector(".btn.primary")
+      if (btn && !btn.disabled) btn.click()
+    }
+    if ((e.key === "Enter" || e.key === " ") && e.target.classList && e.target.classList.contains("node")) { e.preventDefault(); e.target.dispatchEvent(new MouseEvent("click", { bubbles: true })) }
+  })
+  app.addEventListener("toggle", (e) => { const k = e.target.dataset && e.target.dataset.open; if (k) S.open[k] = e.target.open }, true)
+
+  app.addEventListener("click", (e) => {
+    const el = e.target.closest("[data-act]")
+    if (!el) return
+    const d = el.dataset
+    switch (d.act) {
+      case "refresh": refresh(); break
+      case "fullscreen": toggleFullscreen(); break
+      case "open": e.preventDefault(); openUrl(d.path); break
+      case "filter": S.filter = d.kind; render(); break
+      case "more": S.showAll[d.which] = true; render(); break
+      case "toggle": {
+        S.open[d.open] = !S.open[d.open]; render()
+        if (d.open.startsWith("box:") && S.open[d.open]) { const ta = app.querySelector('textarea[data-key="' + CSS.escape(d.open.slice(4)) + '"]'); if (ta) ta.focus() }
+        break
+      }
+      case "jump": {
+        e.preventDefault()
+        const row = document.getElementById("t-" + d.task)
+        if (row) { row.scrollIntoView({ behavior: "smooth", block: "nearest" }); row.classList.remove("flash"); void row.offsetWidth; row.classList.add("flash") }
+        break
+      }
+      case "chip": {
+        const k = d.key
+        const cur = (S.drafts[k] || "").trim()
+        S.drafts[k] = cur ? cur + " " + d.text : d.text
+        render()
+        const ta = app.querySelector('textarea[data-key="' + CSS.escape(k) + '"]'); if (ta) { ta.focus(); ta.setSelectionRange(ta.value.length, ta.value.length) }
+        break
+      }
+      case "answer": {
+        const k = "answer:" + d.task
+        const answer = (S.drafts[k] || "").trim(); if (!answer) return
+        const item = S.data && S.data.attention && S.data.attention.find((a) => a.task && a.task.id === d.task)
+        if (item) S.answered[d.task] = item
+        act(k, async () => {
+          await callTool("unblock_task", { task: d.task, answer })
+          updateContext("In the bord card, the person answered the blocked question on task " + d.task + " (" + d.issue + "): \"" + answer + "\". The task is ready again; claim it to continue.")
+          setTimeout(refresh, 600)
+        }, "Answered")
+        break
+      }
+      case "resume": {
+        const k = "resume:" + d.task
+        act(k, () => sendMessage("I answered your question on bord task " + d.task + " (" + d.issue + "): \"" + (S.drafts["answer:" + d.task] || "").trim() + "\". Claim the task again and continue."), "Sent")
+        break
+      }
+      case "dispatch": {
+        const k = "dispatch:" + d.task
+        act(k, () => sendMessage("Pick up bord task " + d.task + " on " + d.issue + " (\"" + d.title + "\"): read the issue and its timeline, claim the task, do the work, and complete it with proof (commit sha, test output)."), "Handed off")
+        break
+      }
+      case "msg": {
+        const k = d.key
+        const text = (S.drafts[k] || "").trim()
+        const [kind, id] = k.split(":")
+        let message = ""
+        if (kind === "changes") {
+          if (!text) { S.errors[k] = "Say what should change."; render(); return }
+          message = "Changes requested on bord issue " + id + ": " + text + "\nRead the issue and its completed task proofs, then create a follow-up task for this, claim it, and complete it with proof."
+        } else if (kind === "retry") {
+          message = "Retry failed bord task " + id + " in a fresh task on the same issue" + (text ? ", with this guidance: " + text : ".") + "\nRead the failure reason first, then create the new task, claim it, and complete it with proof."
+        }
+        act(k, () => sendMessage(message), kind === "changes" ? "Sent to the agent" : "Retry handed to the agent")
+        break
+      }
+    }
+  })
+
+  // size the host frame to our content
+  let lastH = 0
+  const sendSize = () => {
+    if (S.host.displayMode === "fullscreen") return
+    const h = Math.ceil(document.documentElement.getBoundingClientRect().height)
+    if (Math.abs(h - lastH) < 2) return
+    lastH = h; notify("ui/notifications/size-changed", { height: h })
+  }
+  new ResizeObserver(sendSize).observe(document.body)
+
+  // ── handshake ────────────────────────────────────────────────────────────
+  render()
+  request("ui/initialize", {
+    appInfo: { name: "bord", version: "0.0.1" },
+    appCapabilities: { availableDisplayModes: ["inline", "fullscreen"] },
+    protocolVersion: PROTOCOL_VERSION,
+  }).then((r) => {
+    S.caps = (r && r.hostCapabilities) || {}
+    applyHostContext((r && r.hostContext) || {})
+    notify("ui/notifications/initialized", {})
+    sendSize()
+  }).catch((e) => { S.error = "Could not connect to the host: " + e.message; render() })
+})()
+</script>
+</body>
+</html>

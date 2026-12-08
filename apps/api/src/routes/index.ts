@@ -8,6 +8,7 @@ import { inboxHandlers } from "./inbox.ts"
 import { issueHandlers } from "./issues.ts"
 import { metaHandlers } from "./meta.ts"
 import { projectHandlers } from "./projects.ts"
+import { pulseHandlers } from "./pulse.ts"
 import { relationHandlers } from "./relations.ts"
 import { timelineHandlers } from "./timeline.ts"
 import { viewHandlers } from "./views.ts"
@@ -24,6 +25,7 @@ export const handlers: Handlers = {
   ...metaHandlers,
   ...identityHandlers,
   ...projectHandlers,
+  ...pulseHandlers,
   ...issueHandlers,
   ...relationHandlers,
   ...commentHandlers,

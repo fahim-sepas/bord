@@ -10,11 +10,11 @@ import {
   QuestionIcon,
 } from "@phosphor-icons/react"
 import { cn } from "cn"
-import Link from "next/link"
 import { useRouter, useSearchParams } from "next/navigation"
 import * as React from "react"
 
 import { ActorAvatar, ActorName } from "@/components/common/actor"
+import { IssueHoverLink } from "@/components/common/issue-hover-card"
 import { Markdown } from "@/components/common/markdown"
 import { QueryError } from "@/components/common/not-available"
 import { StateIcon } from "@/components/common/state-icon"
@@ -169,12 +169,12 @@ function IssueLine({ entry }: { entry: ActivityEntry }) {
   )
   if (issue.title === null) return <span className="flex min-w-0 items-baseline gap-2 text-xs">{content}</span>
   return (
-    <Link
-      href={`/issues/${issue.key}`}
-      className="flex min-w-0 items-baseline gap-2 text-xs text-foreground/90 hover:underline focus-visible:underline focus-visible:outline-none"
+    <IssueHoverLink
+      issueKey={issue.key}
+      className="flex min-w-0 items-baseline gap-2 text-xs text-foreground/90"
     >
       {content}
-    </Link>
+    </IssueHoverLink>
   )
 }
 

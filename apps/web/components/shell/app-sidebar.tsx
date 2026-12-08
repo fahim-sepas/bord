@@ -2,11 +2,14 @@
 
 import {
   CaretUpDownIcon,
+  CrosshairIcon,
   FunnelIcon,
   GearIcon,
   MoonIcon,
   PlusIcon,
   PulseIcon,
+  RobotIcon,
+  RowsIcon,
   SealCheckIcon,
   SignOutIcon,
   SquaresFourIcon,
@@ -15,6 +18,7 @@ import {
   TrayIcon,
   UserCircleIcon,
 } from "@phosphor-icons/react"
+import { usePreference } from "@ui-sdk/react/preferences"
 import Link from "next/link"
 import { usePathname, useSearchParams } from "next/navigation"
 import { useTheme } from "next-themes"
@@ -53,7 +57,16 @@ import {
 import { toast } from "@/components/ui/toast"
 import { errorMessage, isNotImplemented } from "@/lib/api"
 import { useAuthConfig, useSignOut } from "@/lib/auth"
-import { useApprovals, useDeleteSavedView, useInbox, useMe, useProjects, useSavedViews } from "@/lib/queries"
+import { densityPreference } from "@/lib/preferences"
+import {
+  useApprovals,
+  useDeleteSavedView,
+  useInbox,
+  useMe,
+  useProjects,
+  usePulse,
+  useSavedViews,
+} from "@/lib/queries"
 
 function NavLink({
   href,
@@ -92,9 +105,12 @@ export function AppSidebar() {
   const views = useSavedViews()
   const inbox = useInbox(true)
   const approvals = useApprovals()
+  const pulse = usePulse()
   const deleteView = useDeleteSavedView()
   const unread = inbox.data?.length ?? 0
   const pendingApprovals = approvals.data?.length ?? 0
+  const focusCount = pulse.data?.attention.length ?? 0
+  const activeLeases = pulse.data?.summary.activeLeases ?? 0
   const isAdmin = me?.user.role === "admin"
   const layout = search.get("layout")
 
@@ -106,6 +122,40 @@ export function AppSidebar() {
       <SidebarContent>
         <SidebarGroup>
           <SidebarMenu>
+            <NavLink
+              href="/focus"
+              active={pathname === "/focus"}
+              icon={<CrosshairIcon />}
+              badge={
+                focusCount > 0 ? (
+                  <SidebarMenuBadge
+                    aria-label={`${focusCount} waiting on your decision`}
+                    className="bg-amber-500/15 text-amber-700 dark:text-amber-300"
+                  >
+                    {focusCount > 99 ? "99+" : focusCount}
+                  </SidebarMenuBadge>
+                ) : null
+              }
+            >
+              Focus Mode
+            </NavLink>
+            <NavLink
+              href="/agents"
+              active={pathname === "/agents"}
+              icon={<RobotIcon />}
+              badge={
+                activeLeases > 0 ? (
+                  <SidebarMenuBadge
+                    aria-label={`${activeLeases} active agent leases`}
+                    className="bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
+                  >
+                    {activeLeases}
+                  </SidebarMenuBadge>
+                ) : null
+              }
+            >
+              Agent Fleet
+            </NavLink>
             <NavLink
               href="/inbox"
               active={pathname === "/inbox"}
@@ -241,6 +291,7 @@ export function AppSidebar() {
 function UserMenu() {
   const { data: me } = useMe()
   const { resolvedTheme, setTheme } = useTheme()
+  const { value: density } = usePreference(densityPreference)
   const signOut = useSignOut()
   const { data: authConfig } = useAuthConfig()
   const user = me?.user
@@ -285,6 +336,14 @@ function UserMenu() {
             <DropdownMenuItem onSelect={() => setTheme(resolvedTheme === "dark" ? "light" : "dark")}>
               {resolvedTheme === "dark" ? <SunIcon /> : <MoonIcon />}
               {resolvedTheme === "dark" ? "Light mode" : "Dark mode"}
+            </DropdownMenuItem>
+            <DropdownMenuItem
+              onSelect={() =>
+                densityPreference.set(density === "compact" ? "comfortable" : "compact")
+              }
+            >
+              <RowsIcon />
+              {density === "compact" ? "Comfortable density" : "Compact density"}
             </DropdownMenuItem>
             <DropdownMenuItem render={<Link href="/settings/account" />}>
               <UserCircleIcon />

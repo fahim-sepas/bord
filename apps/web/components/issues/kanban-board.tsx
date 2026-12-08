@@ -3,7 +3,7 @@
 import type { Issue, IssueState, User } from "@bord/contracts"
 import type { TransferLists } from "@ui-sdk/core"
 import { createParts } from "@ui-sdk/react/primitive"
-import { PlusIcon } from "@phosphor-icons/react"
+import { PlusIcon, SidebarSimpleIcon } from "@phosphor-icons/react"
 import { cn } from "cn"
 import Link from "next/link"
 import { useRouter } from "next/navigation"
@@ -20,7 +20,7 @@ import { toast } from "@/components/ui/toast"
 import { errorMessage } from "@/lib/api"
 import { kanban } from "@/lib/kanban"
 import { ISSUE_STATES, STATE_LABEL } from "@/lib/meta"
-import { compareRank, useMoveIssue } from "@/lib/queries"
+import { compareRank, useMoveIssue, usePrefetchIssue } from "@/lib/queries"
 
 const {
   Root: Board,
@@ -37,13 +37,16 @@ export function KanbanBoard({
   issues,
   users,
   projectId,
+  onPeek,
 }: {
   issues: Issue[]
   users: User[]
   projectId?: string
+  onPeek?: (issueKey: string) => void
 }) {
   const router = useRouter()
   const move = useMoveIssue()
+  const prefetch = usePrefetchIssue()
   const { openNewIssue } = useAppCommands()
   const byKey = React.useMemo(() => new Map(issues.map((i) => [i.key, i])), [issues])
   const lists = React.useMemo(() => {
@@ -126,9 +129,10 @@ export function KanbanBoard({
                       value={key}
                       aria-label={`${issue.key} ${issue.title}`}
                       aria-describedby="kanban-help"
+                      onMouseEnter={() => prefetch(issue.key, issue)}
                       className="group/card cursor-grab rounded-lg border border-border bg-card p-2.5 text-xs shadow-xs outline-none transition-shadow hover:border-foreground/20 focus-visible:ring-2 focus-visible:ring-ring/40 active:cursor-grabbing data-[dragging]:opacity-40 data-[dragging]:outline-dashed data-[dragging]:outline-1 data-[drag-preview]:rotate-1 data-[drag-preview]:shadow-lg data-[moving]:ring-2 data-[moving]:ring-sky-500/60"
                     >
-                      <KanbanCard issue={issue} users={users} />
+                      <KanbanCard issue={issue} users={users} onPeek={onPeek} />
                     </Card>
                   )
                 })}
@@ -141,14 +145,37 @@ export function KanbanBoard({
   )
 }
 
-function KanbanCard({ issue, users }: { issue: Issue; users: User[] }) {
+function KanbanCard({
+  issue,
+  users,
+  onPeek,
+}: {
+  issue: Issue
+  users: User[]
+  onPeek?: (issueKey: string) => void
+}) {
   const assignee = users.find((u) => u.id === issue.assigneeUserId)
   return (
     <div className="flex flex-col gap-2">
       <div className="flex items-center gap-1.5 text-[0.6875rem] text-muted-foreground">
         <PriorityIcon priority={issue.priority} title />
         <span className="font-mono">{issue.key}</span>
-        <span className="ml-auto">
+        <span className="ml-auto flex items-center gap-1">
+          {onPeek ? (
+            <Button
+              variant="ghost"
+              size="icon-xs"
+              aria-label={`Peek ${issue.key}`}
+              className="opacity-0 transition-opacity group-hover/card:opacity-100 focus-visible:opacity-100"
+              onPointerDown={(e) => e.stopPropagation()}
+              onClick={(e) => {
+                e.stopPropagation()
+                onPeek(issue.key)
+              }}
+            >
+              <SidebarSimpleIcon />
+            </Button>
+          ) : null}
           {assignee ? (
             <span title={`Assigned to ${assignee.displayName}`}>
               <UserAvatar user={assignee} size="sm" />

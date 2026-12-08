@@ -4,6 +4,7 @@ import type { Issue, TimelineEntry, UpdateIssue } from "@bord/contracts"
 import {
   ArchiveIcon,
   ArrowCounterClockwiseIcon,
+  CopyIcon,
   DotsThreeIcon,
   LinkSimpleIcon,
   PencilSimpleIcon,
@@ -41,6 +42,7 @@ import {
 import { Skeleton } from "@/components/ui/skeleton"
 import { Textarea } from "@/components/ui/textarea"
 import { toast } from "@/components/ui/toast"
+import { buildAgentBrief } from "@/lib/agent-brief"
 import { errorMessage, isNotImplemented } from "@/lib/api"
 import { fullDateTime, timeAgo } from "@/lib/format"
 import {
@@ -49,6 +51,7 @@ import {
   useIssue,
   useKnownLabels,
   useProjects,
+  useTasks,
   useTimeline,
   useUpdateIssue,
   useUserMap,
@@ -111,8 +114,15 @@ function IssueDetail({ issue }: { issue: Issue }) {
 
 function IssueHeader({ issue }: { issue: Issue }) {
   const { data: projects = [] } = useProjects()
+  const tasks = useTasks(issue.key)
   const project = projects.find((p) => p.id === issue.projectId)
   const archive = useArchiveIssue()
+
+  const copyAgentBrief = () => {
+    void navigator.clipboard
+      .writeText(buildAgentBrief(issue, tasks.data ?? []))
+      .then(() => toast.success(`Copied agent brief for ${issue.key}`))
+  }
 
   return (
     <nav aria-label="Breadcrumb" className="flex items-center gap-1.5 text-xs text-muted-foreground">
@@ -134,13 +144,26 @@ function IssueHeader({ issue }: { issue: Issue }) {
           className="ml-1"
         />
       ) : null}
+      <Button
+        variant="ghost"
+        size="xs"
+        className="ml-auto text-muted-foreground hover:text-foreground"
+        onClick={copyAgentBrief}
+      >
+        <CopyIcon />
+        <span className="hidden sm:inline">Copy agent brief</span>
+      </Button>
       <DropdownMenu>
         <DropdownMenuTrigger
-          render={<Button variant="ghost" size="icon-sm" className="ml-auto" aria-label="Issue actions" />}
+          render={<Button variant="ghost" size="icon-sm" aria-label="Issue actions" />}
         >
           <DotsThreeIcon weight="bold" />
         </DropdownMenuTrigger>
         <DropdownMenuContent align="end" className="w-48">
+          <DropdownMenuItem onSelect={copyAgentBrief}>
+            <CopyIcon />
+            Copy agent brief
+          </DropdownMenuItem>
           <DropdownMenuItem
             onSelect={() => {
               void navigator.clipboard
@@ -152,6 +175,7 @@ function IssueHeader({ issue }: { issue: Issue }) {
             Copy link
           </DropdownMenuItem>
           <DropdownMenuItem
+            data-agent-confirm={issue.archivedAt ? `Restores ${issue.key}` : `Archives ${issue.key}`}
             onSelect={() =>
               archive.mutate(
                 { issue, archived: !issue.archivedAt },

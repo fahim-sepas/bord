@@ -1,10 +1,13 @@
 "use client"
 
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
+import { Preferences } from "@ui-sdk/react/preferences"
 import * as React from "react"
 
+import { AgentBridge } from "@/components/shell/agent-bridge"
 import { Toaster } from "@/components/ui/toast"
 import { isApiError } from "@/lib/api"
+import { densityPreference } from "@/lib/preferences"
 
 let browserClient: QueryClient | undefined
 
@@ -31,9 +34,14 @@ function getClient() {
 
 function Providers({ children }: { children: React.ReactNode }) {
   return (
-    <QueryClientProvider client={getClient()}>
-      <Toaster>{children}</Toaster>
-    </QueryClientProvider>
+    <Preferences preferences={[densityPreference]}>
+      <QueryClientProvider client={getClient()}>
+        <Toaster>
+          {children}
+          <AgentBridge />
+        </Toaster>
+      </QueryClientProvider>
+    </Preferences>
   )
 }
 
