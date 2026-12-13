@@ -64,6 +64,7 @@ import { Textarea } from "@/components/ui/textarea"
 import { toast } from "@/components/ui/toast"
 import { buildAgentBrief } from "@/lib/agent-brief"
 import { api, errorMessage } from "@/lib/api"
+import { copyText } from "@/lib/clipboard"
 import { fullDateTime, timeAgo } from "@/lib/format"
 import {
   keys,
@@ -569,15 +570,9 @@ function DecisionWorkbench({
   async function copyBrief() {
     if (!fullIssue) return
     const brief = buildAgentBrief(fullIssue, tasksQuery.data ?? [])
-    try {
-      if (!navigator.clipboard?.writeText) {
-        throw new Error("Clipboard is unavailable in this browser context")
-      }
-      await navigator.clipboard.writeText(brief)
-      toast.success(`Copied agent brief for ${fullIssue.key}`)
-    } catch (error) {
-      toast.error("Couldn't copy agent brief", { description: errorMessage(error) })
-    }
+    const copied = await copyText(brief)
+    if (copied) toast.success(`Copied agent brief for ${fullIssue.key}`)
+    else toast.error("Couldn't copy agent brief")
   }
 
   return (

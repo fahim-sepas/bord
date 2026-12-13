@@ -39,7 +39,7 @@ import {
 } from "@/components/ui/select"
 import { Skeleton } from "@/components/ui/skeleton"
 import { toast } from "@/components/ui/toast"
-import { errorMessage } from "@/lib/api"
+import { copyText } from "@/lib/clipboard"
 import { timeAgo } from "@/lib/format"
 import { useProjects, usePulse } from "@/lib/queries"
 
@@ -250,19 +250,10 @@ export function AgentsView() {
                         size="xs"
                         onClick={() => {
                           const prompt = `Claim and complete bord task \`${task.id}\` on issue \`${issue.key}\` (${issue.title}):\n\n${task.text}\n\nUse claim_task, renew_task if needed, block_task_with_question if ambiguous, and complete_task with proof.`
-                          void (async () => {
-                            try {
-                              if (!navigator.clipboard?.writeText) {
-                                throw new Error("Clipboard is unavailable in this browser context")
-                              }
-                              await navigator.clipboard.writeText(prompt)
-                              toast.success(`Copied prompt for task ${task.id}`)
-                            } catch (error) {
-                              toast.error("Couldn't copy task prompt", {
-                                description: errorMessage(error),
-                              })
-                            }
-                          })()
+                          void copyText(prompt).then((copied) => {
+                            if (copied) toast.success(`Copied prompt for task ${task.id}`)
+                            else toast.error("Couldn't copy task prompt")
+                          })
                         }}
                       >
                         <CopyIcon />
