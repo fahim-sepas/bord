@@ -21,7 +21,8 @@ import {
 } from "@phosphor-icons/react"
 
 import { api, errorMessage } from "@/lib/api"
-import { keys, useMe, useProjects } from "@/lib/queries"
+import { copyText } from "@/lib/clipboard"
+import { keys, useArchivedProjects, useMe, useProjects } from "@/lib/queries"
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
 import {
   AlertDialog,
@@ -145,6 +146,7 @@ function WebhooksHeader({ onAdd }: { onAdd?: () => void }) {
 function WebhooksAdmin() {
   const client = useQueryClient()
   const projects = useProjects().data ?? []
+  const archivedProjects = useArchivedProjects().data ?? []
 
   const [dialog, setDialog] = React.useState<{
     open: boolean
@@ -213,7 +215,10 @@ function WebhooksAdmin() {
         <ItemGroup className="gap-2">
           {items.map((webhook) => {
             const project = webhook.projectId
-              ? projects.find((entry) => entry.id === webhook.projectId)
+              ? (projects.find((entry) => entry.id === webhook.projectId) ??
+                archivedProjects.find(
+                  (entry) => entry.id === webhook.projectId
+                ))
               : null
             return (
               <Item key={webhook.id} variant="outline">
@@ -243,8 +248,10 @@ function WebhooksAdmin() {
                     </span>
                     <span>
                       {project
-                        ? `${project.key} · ${project.name}`
-                        : "All projects"}
+                        ? `${project.key} · ${project.name}${project.archived ? " (archived)" : ""}`
+                        : webhook.projectId
+                          ? "Unknown project"
+                          : "All projects"}
                     </span>
                   </ItemDescription>
                 </ItemContent>
@@ -344,6 +351,7 @@ function WebhookDialog({
 }) {
   const client = useQueryClient()
   const projects = useProjects().data ?? []
+  const archivedProjects = useArchivedProjects().data ?? []
   const formId = React.useId()
 
   const [url, setUrl] = React.useState(webhook?.url ?? "")
@@ -391,25 +399,33 @@ function WebhookDialog({
   }
 
   async function copySecret(value: string) {
-    try {
-      await navigator.clipboard.writeText(value)
-      toast.success("Copied")
-    } catch {
-      toast.error("Couldn't copy to the clipboard")
-    }
+    const copied = await copyText(value)
+    if (copied) toast.success("Copied")
+    else toast.error("Couldn't copy to the clipboard")
   }
 
   const projectItems = [
     { value: "all", label: "All projects" },
-    ...projects.map((project) => ({
+    ...[...projects, ...archivedProjects].map((project) => ({
       value: project.id,
-      label: `${project.key} · ${project.name}`,
+      label: `${project.key} · ${project.name}${project.archived ? " (archived)" : ""}`,
     })),
   ]
 
   return (
-    <Dialog open onOpenChange={onOpenChange}>
-      <DialogContent>
+    <Dialog
+      open
+      onOpenChange={(open, details) => {
+        // The secret is shown once: only the explicit Done button may close it.
+        if (secret) {
+          const eventDetails = details as { cancel?: () => void } | undefined
+          eventDetails?.cancel?.()
+          return
+        }
+        onOpenChange(open)
+      }}
+    >
+      <DialogContent showCloseButton={!secret}>
         {secret ? (
           <>
             <DialogHeader>
@@ -422,7 +438,8 @@ function WebhookDialog({
               <WarningIcon />
               <AlertTitle>Shown only once</AlertTitle>
               <AlertDescription>
-                Shown only once. Use it to verify the X-Bord-Signature header.
+                Shown only once. Use it to verify the X-Bord-Signature-256
+                header.
               </AlertDescription>
             </Alert>
             <div className="flex items-center gap-2">

@@ -38,6 +38,7 @@ import { Skeleton } from "@/components/ui/skeleton"
 import { toast } from "@/components/ui/toast"
 import { buildAgentBrief } from "@/lib/agent-brief"
 import { errorMessage } from "@/lib/api"
+import { copyText } from "@/lib/clipboard"
 import {
   useCreateComment,
   useIssue,
@@ -105,8 +106,9 @@ function PeekBody({ issueKey }: { issueKey: string }) {
 
   async function copyBrief() {
     if (!issue) return
-    await navigator.clipboard.writeText(buildAgentBrief(issue, tasksQuery.data ?? []))
-    toast.success(`Copied agent brief for ${issue.key}`)
+    const copied = await copyText(buildAgentBrief(issue, tasksQuery.data ?? []))
+    if (copied) toast.success(`Copied agent brief for ${issue.key}`)
+    else toast.error("Couldn't copy to the clipboard")
   }
 
   return (
@@ -195,7 +197,20 @@ function PeekBody({ issueKey }: { issueKey: string }) {
               {timelineQuery.isPending ? (
                 <Skeleton className="h-14 w-full" />
               ) : timelineQuery.data ? (
-                <IssueTimeline entries={timelineQuery.data.slice(-8)} users={userMap} />
+                <>
+                  <IssueTimeline entries={timelineQuery.data.slice(-8)} users={userMap} />
+                  {timelineQuery.data.length > 8 ? (
+                    <p className="text-[0.6875rem] text-muted-foreground">
+                      Showing latest 8 of {timelineQuery.data.length} events.{" "}
+                      <Link
+                        href={`/issues/${issueKey}`}
+                        className="underline underline-offset-2 hover:text-foreground"
+                      >
+                        Open the full timeline
+                      </Link>
+                    </p>
+                  ) : null}
+                </>
               ) : null}
               <CommentComposer
                 users={users}

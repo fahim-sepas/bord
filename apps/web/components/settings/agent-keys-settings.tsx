@@ -12,8 +12,15 @@ import {
 import { cn } from "cn"
 
 import { api, errorMessage } from "@/lib/api"
+import { copyText } from "@/lib/clipboard"
 import { timeAgo } from "@/lib/format"
-import { keys, useMe, useProjects, useUserMap } from "@/lib/queries"
+import {
+  keys,
+  useArchivedProjects,
+  useMe,
+  useProjects,
+  useUserMap,
+} from "@/lib/queries"
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
 import {
   AlertDialog,
@@ -80,6 +87,7 @@ export function AgentKeysSettings() {
   const { data: me } = useMe()
   const userMap = useUserMap()
   const projects = useProjects().data ?? []
+  const archivedProjects = useArchivedProjects().data ?? []
   const isAdmin = me?.user.role === "admin"
 
   const [showAll, setShowAll] = React.useState(false)
@@ -148,12 +156,9 @@ export function AgentKeysSettings() {
   }
 
   async function copyKey(key: string) {
-    try {
-      await navigator.clipboard.writeText(key)
-      toast.success("Copied")
-    } catch {
-      toast.error("Couldn't copy to the clipboard")
-    }
+    const copied = await copyText(key)
+    if (copied) toast.success("Copied")
+    else toast.error("Couldn't copy to the clipboard")
   }
 
   const projectItems = [
@@ -224,7 +229,8 @@ export function AgentKeysSettings() {
           {items.map((key) => {
             const owner = userMap.get(key.ownerUserId)
             const project = key.projectId
-              ? projects.find((entry) => entry.id === key.projectId)
+              ? (projects.find((entry) => entry.id === key.projectId) ??
+                archivedProjects.find((entry) => entry.id === key.projectId))
               : null
             return (
               <AgentKeyRow
@@ -232,7 +238,11 @@ export function AgentKeysSettings() {
                 agentKey={key}
                 ownerName={owner?.displayName ?? key.ownerUserId}
                 projectLabel={
-                  project ? `${project.key} · ${project.name}` : "All projects"
+                  project
+                    ? `${project.key} · ${project.name}${project.archived ? " (archived)" : ""}`
+                    : key.projectId
+                      ? "Unknown project"
+                      : "All projects"
                 }
                 onRevoke={() =>
                   revoke.mutateAsync(key.id).then(() => undefined)
@@ -244,8 +254,19 @@ export function AgentKeysSettings() {
         </ItemGroup>
       )}
 
-      <Dialog open={dialogOpen} onOpenChange={handleOpenChange}>
-        <DialogContent>
+      <Dialog
+        open={dialogOpen}
+        onOpenChange={(open, details) => {
+          // The key is shown once: only the explicit Done button may close it.
+          if (created) {
+            const eventDetails = details as { cancel?: () => void } | undefined
+            eventDetails?.cancel?.()
+            return
+          }
+          handleOpenChange(open)
+        }}
+      >
+        <DialogContent showCloseButton={!created}>
           {created ? (
             <>
               <DialogHeader>

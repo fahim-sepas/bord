@@ -118,69 +118,74 @@ function InboxRow({ item, setRead }: { item: InboxItem; setRead: SetRead }) {
   const KindIcon = kind.icon
 
   return (
-    <Link
-      href={`/issues/${item.issueKey}`}
+    <div
       data-inbox-row
       data-inbox-id={item.id}
       data-inbox-read={isRead ? "true" : "false"}
-      onClick={() => {
-        if (!isRead) setRead({ ids: [item.id] })
-      }}
+      tabIndex={-1}
       className={cn(
-        "group flex min-h-[52px] items-start gap-2.5 border-b border-border/60 px-4 py-2.5 transition-colors hover:bg-muted/50 focus-visible:bg-muted/50 focus-visible:outline-none md:px-6",
+        "group relative flex min-h-[52px] items-start gap-2.5 border-b border-border/60 px-4 py-2.5 transition-colors hover:bg-muted/50 focus-within:bg-muted/50 focus-visible:bg-muted/50 focus-visible:outline-none md:px-6",
         item.kind === "needs_input" && "border-l-2 border-l-amber-500"
       )}
     >
-      <span
-        className={cn(
-          "mt-[7px] size-1.5 shrink-0 rounded-full bg-sky-500",
-          isRead && "invisible"
-        )}
-        aria-hidden
-      />
-      {!isRead ? <span className="sr-only">Unread</span> : null}
-
-      {item.actor ? (
-        <ActorAvatar actor={item.actor} size="sm" className="mt-0.5" />
-      ) : (
+      <Link
+        href={`/issues/${item.issueKey}`}
+        onClick={() => {
+          if (!isRead) setRead({ ids: [item.id] })
+        }}
+        className="flex min-w-0 flex-1 items-start gap-2.5 outline-none after:absolute after:inset-0 focus-visible:underline"
+      >
         <span
-          className="mt-0.5 inline-flex size-5 shrink-0 items-center justify-center rounded-full bg-muted text-muted-foreground"
+          className={cn(
+            "mt-[7px] size-1.5 shrink-0 rounded-full bg-sky-500",
+            isRead && "invisible"
+          )}
           aria-hidden
-        >
-          <BellIcon className="size-3" />
-        </span>
-      )}
+        />
+        {!isRead ? <span className="sr-only">Unread</span> : null}
 
-      <div className="min-w-0 flex-1">
-        <div className="flex min-w-0 items-center gap-1.5 text-xs">
-          <ActorName actor={item.actor} fallback="bord" className="truncate" />
-          <span className="shrink-0 text-muted-foreground">{INBOX_KIND_LABEL[item.kind]}</span>
-        </div>
-        <div className="flex min-w-0 items-baseline gap-2 text-xs">
-          <span className="shrink-0 font-mono text-[0.6875rem] text-muted-foreground">
-            {item.issueKey}
-          </span>
+        {item.actor ? (
+          <ActorAvatar actor={item.actor} size="sm" className="mt-0.5" />
+        ) : (
           <span
-            className={cn(
-              "truncate",
-              isRead ? "text-muted-foreground" : "font-medium text-foreground"
-            )}
+            className="mt-0.5 inline-flex size-5 shrink-0 items-center justify-center rounded-full bg-muted text-muted-foreground"
+            aria-hidden
           >
-            {item.issueTitle}
+            <BellIcon className="size-3" />
           </span>
-        </div>
-        {item.summary ? (
-          <p className="mt-0.5 line-clamp-2 text-xs text-muted-foreground">{item.summary}</p>
-        ) : null}
-        {item.kind === "needs_input" ? (
-          <span className="mt-1 inline-flex items-center gap-1 text-[0.6875rem] font-medium text-amber-600 dark:text-amber-400">
-            <ArrowBendUpLeftIcon className="size-3" aria-hidden />
-            Reply
-          </span>
-        ) : null}
-      </div>
+        )}
 
-      <div className="ml-auto flex shrink-0 items-start gap-1.5 pt-0.5">
+        <div className="min-w-0 flex-1">
+          <div className="flex min-w-0 items-center gap-1.5 text-xs">
+            <ActorName actor={item.actor} fallback="bord" className="truncate" />
+            <span className="shrink-0 text-muted-foreground">{INBOX_KIND_LABEL[item.kind]}</span>
+          </div>
+          <div className="flex min-w-0 items-baseline gap-2 text-xs">
+            <span className="shrink-0 font-mono text-[0.6875rem] text-muted-foreground">
+              {item.issueKey}
+            </span>
+            <span
+              className={cn(
+                "truncate",
+                isRead ? "text-muted-foreground" : "font-medium text-foreground"
+              )}
+            >
+              {item.issueTitle}
+            </span>
+          </div>
+          {item.summary ? (
+            <p className="mt-0.5 line-clamp-2 text-xs text-muted-foreground">{item.summary}</p>
+          ) : null}
+          {item.kind === "needs_input" ? (
+            <span className="mt-1 inline-flex items-center gap-1 text-[0.6875rem] font-medium text-amber-600 dark:text-amber-400">
+              <ArrowBendUpLeftIcon className="size-3" aria-hidden />
+              Reply
+            </span>
+          ) : null}
+        </div>
+      </Link>
+
+      <div className="relative z-10 ml-auto flex shrink-0 items-start gap-1.5 pt-0.5">
         <span
           className="text-[0.6875rem] whitespace-nowrap text-muted-foreground"
           title={fullDateTime(item.createdAt)}
@@ -204,7 +209,7 @@ function InboxRow({ item, setRead }: { item: InboxItem; setRead: SetRead }) {
           {isRead ? <EnvelopeSimpleIcon /> : <EnvelopeOpenIcon />}
         </Button>
       </div>
-    </Link>
+    </div>
   )
 }
 

@@ -44,6 +44,7 @@ import { Textarea } from "@/components/ui/textarea"
 import { toast } from "@/components/ui/toast"
 import { buildAgentBrief } from "@/lib/agent-brief"
 import { errorMessage, isNotImplemented } from "@/lib/api"
+import { copyText } from "@/lib/clipboard"
 import { fullDateTime, timeAgo } from "@/lib/format"
 import {
   useArchiveIssue,
@@ -119,9 +120,10 @@ function IssueHeader({ issue }: { issue: Issue }) {
   const archive = useArchiveIssue()
 
   const copyAgentBrief = () => {
-    void navigator.clipboard
-      .writeText(buildAgentBrief(issue, tasks.data ?? []))
-      .then(() => toast.success(`Copied agent brief for ${issue.key}`))
+    void copyText(buildAgentBrief(issue, tasks.data ?? [])).then((copied) => {
+      if (copied) toast.success(`Copied agent brief for ${issue.key}`)
+      else toast.error("Couldn't copy to the clipboard")
+    })
   }
 
   return (
@@ -166,9 +168,12 @@ function IssueHeader({ issue }: { issue: Issue }) {
           </DropdownMenuItem>
           <DropdownMenuItem
             onSelect={() => {
-              void navigator.clipboard
-                .writeText(`${window.location.origin}/issues/${issue.key}`)
-                .then(() => toast.success("Link copied"))
+              void copyText(`${window.location.origin}/issues/${issue.key}`).then(
+                (copied) => {
+                  if (copied) toast.success("Link copied")
+                  else toast.error("Couldn't copy to the clipboard")
+                }
+              )
             }}
           >
             <LinkSimpleIcon />
