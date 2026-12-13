@@ -1,7 +1,9 @@
 import { createBordClient } from "@bord/sdk"
 import { Client } from "@modelcontextprotocol/sdk/client/index.js"
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js"
+import vm from "node:vm"
 import { afterEach, describe, expect, it } from "vitest"
+import { renderBordApp } from "../src/apps.ts"
 import { createBordMcpServer } from "../src/index.ts"
 import { readConfig } from "../src/config.ts"
 
@@ -46,7 +48,13 @@ function issue(overrides: Record<string, unknown> = {}) {
     needsInput: false,
     boardThreadId: "101",
     rank: "a0",
-    createdBy: { ...AGENT, kind: "user", userId: USER.id, username: "ronin", displayName: "Ronin" },
+    createdBy: {
+      ...AGENT,
+      kind: "user",
+      userId: USER.id,
+      username: "ronin",
+      displayName: "Ronin",
+    },
     archivedAt: null,
     createdAt: NOW,
     updatedAt: NOW,
@@ -55,7 +63,13 @@ function issue(overrides: Record<string, unknown> = {}) {
 }
 
 function task(overrides: Record<string, unknown> = {}) {
-  const { kind: _kind, ...user } = { ...AGENT, kind: "user", userId: USER.id, username: "ronin", displayName: "Ronin" }
+  const { kind: _kind, ...user } = {
+    ...AGENT,
+    kind: "user",
+    userId: USER.id,
+    username: "ronin",
+    displayName: "Ronin",
+  }
   return {
     id: "202",
     issueId: ID,
@@ -91,21 +105,34 @@ function router(routes: Record<string, (call: Call) => Response>) {
     const call = { url: new URL(String(input)), init: init ?? {} }
     calls.push(call)
     const handler = routes[`${call.url.pathname}`]
-    if (!handler) return json({ error: { code: "not_found", message: `no mock for ${call.url.pathname}` } }, 404)
+    if (!handler)
+      return json(
+        {
+          error: {
+            code: "not_found",
+            message: `no mock for ${call.url.pathname}`,
+          },
+        },
+        404
+      )
     return handler(call)
   }
   return { fetch: fetchImpl, calls }
 }
 
 function textOf(result: unknown): string {
-  const content = (result as { content?: Array<{ type: string; text?: string }> }).content ?? []
+  const content =
+    (result as { content?: Array<{ type: string; text?: string }> }).content ??
+    []
   return content.map((block) => block.text ?? "").join("\n")
 }
 
 const open: Array<{ close: () => Promise<void> }> = []
 
 afterEach(async () => {
-  await Promise.all(open.splice(0).map((connection) => connection.close().catch(() => {})))
+  await Promise.all(
+    open.splice(0).map((connection) => connection.close().catch(() => {}))
+  )
 })
 
 async function connect(fetchImpl: typeof fetch) {
@@ -119,9 +146,13 @@ async function connect(fetchImpl: typeof fetch) {
     baseUrl: "http://api.test",
     webUrl: "http://web.test",
   })
-  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair()
+  const [clientTransport, serverTransport] =
+    InMemoryTransport.createLinkedPair()
   const mcp = new Client({ name: "bord-test", version: "0.0.1" })
-  await Promise.all([server.connect(serverTransport), mcp.connect(clientTransport)])
+  await Promise.all([
+    server.connect(serverTransport),
+    mcp.connect(clientTransport),
+  ])
   const connection = {
     mcp,
     close: async () => {
@@ -179,7 +210,9 @@ describe("bord MCP server", () => {
     const result = await mcp.callTool({ name: "whoami", arguments: {} })
 
     expect(calls[0]!.url.pathname).toBe("/api/v1/me")
-    expect(new Headers(calls[0]!.init.headers).get("authorization")).toBe("Bearer bord_ak_test")
+    expect(new Headers(calls[0]!.init.headers).get("authorization")).toBe(
+      "Bearer bord_ak_test"
+    )
     const text = textOf(result)
     expect(text).toContain("claude via ronin")
     expect(text).toContain("all projects")
@@ -218,7 +251,8 @@ describe("bord MCP server", () => {
   it("get_issue returns the issue with its tasks and relations", async () => {
     const { fetch, calls } = router({
       "/api/v1/issues/API-12": () => json(issue()),
-      "/api/v1/issues/API-12/tasks": () => json({ items: [task()], nextCursor: null }),
+      "/api/v1/issues/API-12/tasks": () =>
+        json({ items: [task()], nextCursor: null }),
       "/api/v1/issues/API-12/relations": () =>
         json({
           items: [
@@ -235,7 +269,10 @@ describe("bord MCP server", () => {
     })
     const { mcp } = await connect(fetch)
 
-    const result = await mcp.callTool({ name: "get_issue", arguments: { issue: "API-12" } })
+    const result = await mcp.callTool({
+      name: "get_issue",
+      arguments: { issue: "API-12" },
+    })
 
     expect(calls.map((call) => call.url.pathname).sort()).toEqual([
       "/api/v1/issues/API-12",
@@ -251,7 +288,10 @@ describe("bord MCP server", () => {
   it("maps API errors to MCP tool errors with the API error code", async () => {
     const { fetch } = router({
       "/api/v1/tasks/202/claim": () =>
-        json({ error: { code: "conflict", message: "lease already held" } }, 409),
+        json(
+          { error: { code: "conflict", message: "lease already held" } },
+          409
+        ),
     })
     const { mcp } = await connect(fetch)
 
@@ -324,12 +364,21 @@ describe("bord MCP server", () => {
   })
 
   it("waits for a task across calls until a person answers", async () => {
-    const blocked = task({ state: "blocked", blocked: { kind: "question", reason: "which region?" } })
+    const blocked = task({
+      state: "blocked",
+      blocked: { kind: "question", reason: "which region?" },
+    })
     let n = 0
     const { fetch, calls } = router({
       "/api/v1/tasks/202/wait": () =>
         ++n === 1
-          ? json({ task: blocked, changed: false, reason: "timeout", replies: [], comments: [] })
+          ? json({
+              task: blocked,
+              changed: false,
+              reason: "timeout",
+              replies: [],
+              comments: [],
+            })
           : json({
               task: task({ state: "claimed" }),
               changed: true,
@@ -339,7 +388,13 @@ describe("bord MCP server", () => {
                 {
                   id: "301",
                   body: "eu-west-1 is fine.",
-                  author: { kind: "user", userId: USER.id, username: "ronin", displayName: "Ronin", boardActorId: `bord:user:${USER.id}` },
+                  author: {
+                    kind: "user",
+                    userId: USER.id,
+                    username: "ronin",
+                    displayName: "Ronin",
+                    boardActorId: `bord:user:${USER.id}`,
+                  },
                   authorDisplay: "Ronin",
                   createdAt: NOW,
                   editedAt: null,
@@ -349,7 +404,10 @@ describe("bord MCP server", () => {
     })
     const { mcp } = await connect(fetch)
 
-    const result = await mcp.callTool({ name: "wait_for_task", arguments: { task: "202", timeout_seconds: 600 } })
+    const result = await mcp.callTool({
+      name: "wait_for_task",
+      arguments: { task: "202", timeout_seconds: 600 },
+    })
 
     expect(calls).toHaveLength(2)
     expect(calls[0]!.url.searchParams.get("while")).toBeNull()
@@ -387,9 +445,8 @@ describe("bord MCP server", () => {
       name: "get_timeline",
       arguments: { issue: "API-12" },
     })
-    const readable = (
-      result as { content: Array<{ text?: string }> }
-    ).content[0]?.text
+    const readable = (result as { content: Array<{ text?: string }> })
+      .content[0]?.text
 
     expect(readable).toContain(
       "issue updated by bord: state: todo → in_progress; assignee: none → ronin (a task was claimed)"
@@ -433,7 +490,10 @@ describe("bord MCP server", () => {
                 dueDate: null,
                 updatedAt: NOW,
               },
-              task: task({ state: "blocked", blocked: { kind: "question", reason: "REST or GraphQL?" } }),
+              task: task({
+                state: "blocked",
+                blocked: { kind: "question", reason: "REST or GraphQL?" },
+              }),
               completedTasks: [],
             },
           ],
@@ -477,7 +537,15 @@ describe("bord MCP server", () => {
   it("says a 501 route is not implemented on this server yet", async () => {
     const { fetch } = router({
       "/api/v1/inbox": () =>
-        json({ error: { code: "not_implemented", message: "route not implemented" } }, 501),
+        json(
+          {
+            error: {
+              code: "not_implemented",
+              message: "route not implemented",
+            },
+          },
+          501
+        ),
     })
     const { mcp } = await connect(fetch)
 
@@ -496,17 +564,19 @@ describe("bord MCP server", () => {
 
     const { tools } = await mcp.listTools()
     const uiOf = (name: string) =>
-      (tools.find((tool) => tool.name === name)?._meta as { ui?: { resourceUri?: string } } | undefined)
-        ?.ui?.resourceUri
+      (
+        tools.find((tool) => tool.name === name)?._meta as
+          { ui?: { resourceUri?: string } } | undefined
+      )?.ui?.resourceUri
 
     expect(uiOf("get_issue")).toBe("ui://bord/issue.html")
     expect(uiOf("list_tasks")).toBe("ui://bord/tasks.html")
     expect(uiOf("get_pulse")).toBe("ui://bord/pulse.html")
     expect(uiOf("claim_task")).toBeUndefined()
     // Older hosts read the flat key.
-    expect(tools.find((tool) => tool.name === "get_pulse")?._meta?.["ui/resourceUri"]).toBe(
-      "ui://bord/pulse.html"
-    )
+    expect(
+      tools.find((tool) => tool.name === "get_pulse")?._meta?.["ui/resourceUri"]
+    ).toBe("ui://bord/pulse.html")
   })
 
   it("serves each view as a self-contained mcp-app HTML resource", async () => {
@@ -521,7 +591,9 @@ describe("bord MCP server", () => {
     ])
 
     for (const view of ["issue", "pulse", "tasks"]) {
-      const { contents } = await mcp.readResource({ uri: `ui://bord/${view}.html` })
+      const { contents } = await mcp.readResource({
+        uri: `ui://bord/${view}.html`,
+      })
       const [content] = contents as Array<{ mimeType?: string; text?: string }>
       expect(content?.mimeType).toBe("text/html;profile=mcp-app")
       const html = content?.text ?? ""
@@ -529,7 +601,9 @@ describe("bord MCP server", () => {
       // No network: nothing loads from outside the page.
       expect(html).not.toMatch(/<(script|link|img)[^>]+(src|href)=/i)
       // The inline script at least parses.
-      const scripts = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map((m) => m[1]!)
+      const scripts = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map(
+        (m) => m[1]!
+      )
       expect(scripts).toHaveLength(1)
       expect(() => new Function(scripts[0]!)).not.toThrow()
     }
@@ -540,13 +614,246 @@ describe("bord MCP server", () => {
   it("links people to the web app beside the dev api unless BORD_WEB_URL says otherwise", () => {
     const key = { BORD_AGENT_KEY: "bord_ak_x" }
     expect(readConfig(key).webUrl).toBe("http://localhost:3000")
-    expect(readConfig({ ...key, BORD_URL: "https://bord.example.com/" }).webUrl).toBe(
-      "https://bord.example.com"
-    )
     expect(
-      readConfig({ ...key, BORD_URL: "https://api.example.com", BORD_WEB_URL: "https://bord.example.com" })
-        .webUrl
+      readConfig({ ...key, BORD_URL: "https://bord.example.com/" }).webUrl
+    ).toBe("https://bord.example.com")
+    expect(
+      readConfig({
+        ...key,
+        BORD_URL: "https://api.example.com",
+        BORD_WEB_URL: "https://bord.example.com",
+      }).webUrl
     ).toBe("https://bord.example.com")
   })
 
+  // ── MCP App views ───────────────────────────────────────────────────────
+  // The view is a self-contained HTML page, so its render helpers are only
+  // reachable by running the inline script. A tiny fake DOM is enough: these
+  // tests call the exported helpers directly instead of driving the page.
+  type ToolReply = { result?: unknown; error?: { message: string } }
+
+  type AppHarness = {
+    S: {
+      caps: Record<string, boolean>
+      data: any
+      drafts: Record<string, string>
+      busy: Record<string, boolean>
+      done: Record<string, string>
+      errors: Record<string, string | null>
+      answered: Record<string, any>
+    }
+    taskRow: (task: any, issueKey: string) => string
+    answerBox: (task: any, issueKey: string) => string
+    click: (dataset: Record<string, string>) => void
+    posted: Array<any>
+  }
+
+  function loadApp(
+    view: "issue" | "tasks",
+    reply?: (message: any) => ToolReply | undefined
+  ): AppHarness {
+    const html = renderBordApp(view, "http://web.test")
+    const config = html.match(
+      /<script id="bord-config"[^>]*>([\s\S]*?)<\/script>/
+    )![1]!
+    const script = html.match(/<script>([\s\S]*?)<\/script>/)![1]!
+    const listeners: Record<string, (event: any) => void> = {}
+    const posted: Array<any> = []
+
+    const app = {
+      innerHTML: "",
+      querySelector: (_selector: string): any => null,
+      querySelectorAll: (_selector: string): Array<any> => [],
+      addEventListener: (type: string, listener: (event: any) => void) => {
+        listeners[type] = listener
+      },
+    }
+    const parent = {
+      postMessage: (message: any) => {
+        posted.push(message)
+        const response =
+          message.method === "tools/call" ? reply?.(message) : undefined
+        if (!response) return
+        Promise.resolve().then(() => {
+          listeners.message?.({
+            source: parent,
+            data: { jsonrpc: "2.0", id: message.id, ...response },
+          })
+        })
+      },
+    }
+    const window = {
+      parent,
+      addEventListener: (type: string, listener: (event: any) => void) => {
+        listeners[type] = listener
+      },
+      open: () => {},
+    }
+    const document = {
+      getElementById: (id: string) =>
+        id === "bord-config"
+          ? { textContent: config }
+          : id === "app"
+            ? app
+            : null,
+      createElement: () => ({ style: {}, id: "", textContent: "" }),
+      documentElement: {
+        setAttribute: () => {},
+        style: { setProperty: () => {} },
+        getBoundingClientRect: () => ({ height: 0 }),
+      },
+      head: { appendChild: () => {} },
+      body: {},
+      activeElement: null,
+      hidden: false,
+    }
+
+    const context = vm.createContext({
+      document,
+      window,
+      CSS: { escape: (value: string) => value },
+      setInterval: () => 0,
+      setTimeout: () => 0,
+      clearTimeout: () => {},
+      IntersectionObserver: class {
+        observe() {}
+      },
+      ResizeObserver: class {
+        observe() {}
+      },
+    })
+    // Expose the closures these tests need, then run the normal app script.
+    const instrumented = script.replace(
+      /\}\)\(\)\s*$/,
+      "globalThis.__bord = { S, taskRow, answerBox }\n})()"
+    )
+    vm.runInContext(instrumented, context)
+    const api = (context as { __bord: any }).__bord
+    return {
+      S: api.S,
+      taskRow: api.taskRow,
+      answerBox: api.answerBox,
+      click: (dataset) => {
+        listeners.click?.({ target: { closest: () => ({ dataset }) } })
+      },
+      posted,
+    }
+  }
+
+  const flush = () => new Promise((resolve) => setTimeout(resolve, 0))
+
+  const blockedTask = (overrides: Record<string, unknown> = {}) =>
+    task({
+      state: "blocked",
+      blocked: { kind: "question", reason: "REST or GraphQL?" },
+      ...overrides,
+    })
+
+  const attentionItem = (overrides: Record<string, unknown> = {}) => ({
+    id: "question:202",
+    kind: "question",
+    task: blockedTask(),
+    issue: { key: "API-12" },
+    ...overrides,
+  })
+
+  for (const view of ["issue", "tasks"] as const) {
+    describe(`bord MCP App (${view} view)`, () => {
+      it("shows approval tasks with an approval pill and action bar, not an answer box", () => {
+        const app = loadApp(view)
+        const approval = app.taskRow(
+          blockedTask({
+            awaitingApproval: true,
+            blocked: { kind: "approval", reason: "Needs a person" },
+          }),
+          "API-12"
+        )
+
+        expect(approval).toContain("Awaiting approval")
+        expect(approval.match(/Awaiting approval/g)).toHaveLength(1)
+        expect(approval).not.toContain("Needs input")
+        expect(approval).toContain('data-act="open" data-path="/focus"')
+        expect(approval).toContain("Review &amp; approve in bord")
+        expect(approval).toContain("Approving is a person-only action")
+        expect(approval).not.toContain('data-act="answer"')
+        expect(approval).not.toContain("<textarea")
+
+        const question = app.taskRow(blockedTask(), "API-12")
+        expect(question).toContain("Needs input")
+        expect(question).toContain("REST or GraphQL?")
+        expect(question).toContain('data-act="answer"')
+        expect(question).not.toContain("Awaiting approval")
+      })
+
+      it("pins an answered question only after unblock_task succeeds", async () => {
+        const app = loadApp(view, (message) =>
+          message.params?.name === "unblock_task"
+            ? { result: { content: [] } }
+            : undefined
+        )
+        app.S.caps.message = true
+        const item = attentionItem()
+        app.S.data = { attention: [item] }
+        app.S.drafts["answer:202"] = "Use REST"
+
+        app.click({ act: "answer", task: "202", issue: "API-12" })
+        // Still in flight: nothing may be pinned yet.
+        expect(app.S.answered["202"]).toBeUndefined()
+
+        await flush()
+        expect(app.S.answered["202"]).toBe(item)
+        expect(app.S.done["answer:202"]).toBe("Answered")
+        expect(
+          app.posted.some(
+            (message) =>
+              message.method === "tools/call" &&
+              message.params?.name === "unblock_task"
+          )
+        ).toBe(true)
+      })
+
+      it("does not pin an answered question when unblock_task fails", async () => {
+        const app = loadApp(view, () => ({
+          error: { message: "unblock failed" },
+        }))
+        app.S.caps.message = true
+        app.S.data = { attention: [attentionItem()] }
+        app.S.drafts["answer:202"] = "Use REST"
+
+        app.click({ act: "answer", task: "202", issue: "API-12" })
+        await flush()
+
+        expect(app.S.answered["202"]).toBeUndefined()
+        expect(app.S.errors["answer:202"]).toBe("unblock failed")
+      })
+
+      it("does not pin an answered question when the host cannot message", async () => {
+        const app = loadApp(view, () => ({ result: { content: [] } }))
+        app.S.caps.message = false
+        app.S.data = { attention: [attentionItem()] }
+        app.S.drafts["answer:202"] = "Use REST"
+
+        app.click({ act: "answer", task: "202", issue: "API-12" })
+        await flush()
+
+        expect(app.S.answered["202"]).toBeUndefined()
+      })
+    })
+  }
+
+  it("dismisses a pinned answer", async () => {
+    const app = loadApp("issue", () => ({ result: { content: [] } }))
+    app.S.caps.message = true
+    const item = attentionItem()
+    app.S.data = { attention: [item] }
+    app.S.drafts["answer:202"] = "Use REST"
+
+    app.click({ act: "answer", task: "202", issue: "API-12" })
+    await flush()
+    expect(app.S.answered["202"]).toBe(item)
+
+    expect(app.answerBox(item.task, "API-12")).toContain('data-act="dismiss"')
+    app.click({ act: "dismiss", task: "202" })
+    expect(app.S.answered["202"]).toBeUndefined()
+  })
 })
