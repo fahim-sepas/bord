@@ -28,10 +28,10 @@ commands. Never invent work on an issue you have not read.
 - **Timeline** — every issue has one thread that holds comments, issue edits, and task state
   changes. It is the audit trail; read it before acting.
 
-Issue state is mostly derived: the first claimed task moves the issue to `in_progress`, all
-tasks completed moves it to `in_review`, an opened merge request mentioning the issue moves it
-to `in_review`, and a merged one moves it to `done` (unless the MR says `refs` instead of
-`fixes`). Do not set those states by hand.
+Issue state is partly derived from task progress: the first claimed task moves the issue to
+`in_progress`, and once every task is completed it moves to `in_review`. A person moves it to
+`done` (agents cannot). GitLab merge-request automation is not enabled on the server yet, so do
+not expect an MR to move the issue. Do not set these states by hand.
 
 ## The work loop
 
@@ -107,6 +107,7 @@ approve. Check the project's setting with `list_projects`.
 | What | MCP tool | CLI |
 | --- | --- | --- |
 | Who am I | `whoami` | `bord me` |
+| Fleet pulse | `get_pulse` | — |
 | Projects | `list_projects` | `bord projects list` |
 | Find issues | `list_issues` | `bord issues list` |
 | Read an issue | `get_issue` | `bord issues show API-12` |

@@ -469,8 +469,12 @@
   function answerBox(task, issueKey) {
     const k = "answer:" + task.id
     if (S.done[k]) {
+      const canResume = canMessage() && !S.done["resume:" + task.id]
+      const pinned = Object.prototype.hasOwnProperty.call(S.answered, task.id)
       return '<div class="done-note">' + ICON.check + "Answered — task is ready for an agent again.</div>" +
-        (canMessage() && !S.done["resume:" + task.id] ? '<div class="actions"><button class="btn primary" data-act="resume" data-task="' + esc(task.id) + '" data-issue="' + esc(issueKey) + '"' + (S.busy["resume:" + task.id] ? " disabled" : "") + ">" + ICON.send + "Tell the agent to continue</button></div>" : "") +
+        (canResume || pinned ? '<div class="actions">' +
+          (canResume ? '<button class="btn primary" data-act="resume" data-task="' + esc(task.id) + '" data-issue="' + esc(issueKey) + '"' + (S.busy["resume:" + task.id] ? " disabled" : "") + ">" + ICON.send + "Tell the agent to continue</button>" : "") +
+          '<button class="btn ghost" data-act="dismiss" data-task="' + esc(task.id) + '">Dismiss</button></div>' : "") +
         (S.done["resume:" + task.id] ? '<div class="hint">Sent to the agent in this thread.</div>' : "")
     }
     const suggestions = suggest(task.blocked && task.blocked.reason)
@@ -651,7 +655,8 @@
     const c = "--s-" + t.state
     const body = taskBody(t.text)
     let extra = ""
-    if (t.state === "blocked" && t.blocked) extra = '<div class="quote" style="--c:var(--k-question)">' + inlineMd(t.blocked.reason) + "</div>" + answerBox(t, issueKey)
+    if (t.awaitingApproval) extra = '<div class="actions"><button class="btn primary" data-act="open" data-path="/focus">Review &amp; approve in bord ' + ICON.out + '</button><span class="hint">Approving is a person-only action; agent keys can\'t.</span></div>'
+    else if (t.state === "blocked" && t.blocked) extra = '<div class="quote" style="--c:var(--k-question)">' + inlineMd(t.blocked.reason) + "</div>" + answerBox(t, issueKey)
     else if (t.state === "claimed") extra = leaseRow(t)
     else if (t.state === "completed" && t.result) extra = '<details' + (S.open["res:" + t.id] ? " open" : "") + ' data-open="res:' + esc(t.id) + '"><summary>Proof</summary><pre class="proof">' + esc(t.result) + "</pre></details>"
     else if (t.state === "failed") extra = '<div class="quote" style="--c:var(--s-failed)">' + esc(t.reason || "No reason given.") + "</div>" + messageBox("retry:" + t.id, "Guidance for the retry (optional)…", "Ask agent to retry", "", { quick: true })
@@ -662,8 +667,8 @@
     }
     const needs = t.needs && t.needs.length ? '<span class="meta">after ' + t.needs.map((x) => '<a href="#t-' + esc(x) + '" data-act="jump" data-task="' + esc(x) + '" style="color:inherit">#' + esc(x) + "</a>").join(", ") + "</span>" : ""
     return '<div class="task" id="t-' + esc(t.id) + '">' +
-      '<div class="row nw"><span class="pill" style="--c:var(' + c + ')">' + (STATE_LABEL[t.state] || t.state) + '</span><span class="t">' + esc(taskTitle(t.text)) + '</span><span class="id">#' + esc(t.id) + "</span></div>" +
-      ((needs || t.awaitingApproval || body) ? '<div class="row">' + needs + (t.awaitingApproval ? '<span class="pill" style="--c:var(--k-approval)">Awaiting approval</span>' : "") + "</div>" : "") +
+      '<div class="row nw">' + (t.awaitingApproval ? '<span class="pill" style="--c:var(--k-approval)">Awaiting approval</span>' : '<span class="pill" style="--c:var(' + c + ')">' + (STATE_LABEL[t.state] || t.state) + "</span>") + '<span class="t">' + esc(taskTitle(t.text)) + '</span><span class="id">#' + esc(t.id) + "</span></div>" +
+      (needs ? '<div class="row">' + needs + "</div>" : "") +
       (body ? '<details' + (S.open["body:" + t.id] ? " open" : "") + ' data-open="body:' + esc(t.id) + '"><summary>Instructions</summary><div class="md">' + md(body) + "</div></details>" : "") +
       extra + "</div>"
   }
@@ -811,12 +816,17 @@
         const k = "answer:" + d.task
         const answer = (S.drafts[k] || "").trim(); if (!answer) return
         const item = S.data && S.data.attention && S.data.attention.find((a) => a.task && a.task.id === d.task)
-        if (item) S.answered[d.task] = item
         act(k, async () => {
           await callTool("unblock_task", { task: d.task, answer })
+          if (item && canMessage()) S.answered[d.task] = item
           updateContext("In the bord card, the person answered the blocked question on task " + d.task + " (" + d.issue + "): \"" + answer + "\". The task is ready again; claim it to continue.")
           setTimeout(refresh, 600)
         }, "Answered")
+        break
+      }
+      case "dismiss": {
+        delete S.answered[d.task]
+        render()
         break
       }
       case "resume": {
