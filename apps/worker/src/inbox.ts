@@ -9,7 +9,7 @@
  * - `comment.created` → `mentioned` to each mentioned user, `commented` to the
  *   assignee and creator (unless mentioned).
  * - `task.changed` to completed/failed → `task_completed`/`task_failed` to
- *   the assignee, or the creator.
+ *   the assignee, or the creator; `note === "awaiting_approval"` → `needs_input`.
  *
  * A person never gets an item for their own action. An agent's action does
  * notify its owner: the agent did it, not them.
@@ -74,6 +74,9 @@ export async function fanOut(tx: Tx, event: EventLogRow): Promise<number> {
     case "task.changed":
       if (data.taskState === "completed") items.push({ userId: owner, kind: "task_completed", summary: `${by} completed a task` })
       if (data.taskState === "failed") items.push({ userId: owner, kind: "task_failed", summary: `${by} failed a task` })
+      if (data.note === "awaiting_approval") {
+        items.push({ userId: owner, kind: "needs_input", summary: `${by} created a task awaiting approval` })
+      }
       break
   }
 
@@ -87,7 +90,14 @@ export async function fanOut(tx: Tx, event: EventLogRow): Promise<number> {
   })
   if (!rows.length) return 0
   const ids = [...new Set(rows.map((r) => r.userId))]
-  const known = new Set((await tx.select({ id: users.id }).from(users).where(inArray(users.id, ids))).map((u) => u.id))
+  const known = new Set(
+    (
+      await tx
+        .select({ id: users.id })
+        .from(users)
+        .where(and(inArray(users.id, ids), isNull(users.deactivatedAt)))
+    ).map((u) => u.id)
+  )
   const valid = rows.filter((r) => known.has(r.userId))
   if (!valid.length) return 0
   await tx.insert(inboxItems).values(

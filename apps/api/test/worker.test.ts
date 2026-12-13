@@ -1,6 +1,6 @@
 import { createServer, type IncomingMessage, type Server } from "node:http"
 import type { AddressInfo } from "node:net"
-import { eventLog, inboxItems, issues, projects, webhookDeliveries, workerCursors } from "@bord/db"
+import { eventLog, inboxItems, issues, projects, users, webhookDeliveries, workerCursors } from "@bord/db"
 import { and, eq, gt, inArray } from "drizzle-orm"
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest"
 import { sweepLapsedLeases } from "../../worker/src/reconcile.ts"
@@ -30,7 +30,8 @@ beforeAll(async () => {
 
 afterAll(async () => {
   // The test database is shared by every file: leave no issues (or their inbox items) behind.
-  await api?.db.delete(projects).where(inArray(projects.key, ["WRK"]))
+  await api?.db.delete(projects).where(inArray(projects.key, ["WRK", "WRKA"]))
+  await api?.db.delete(users).where(inArray(users.username, ["wrkdeact"]))
   await api?.stop()
 })
 
@@ -140,6 +141,53 @@ describe("inbox fan-out", () => {
     await api.as(bob).tasks.unblock(task.id, { answer: "The first one" })
     await worker.processEvents()
     expect(await unread()).toHaveLength(0)
+  })
+
+  it("approval-gated agent task emits a needs_input inbox item to the issue owner", async () => {
+    await api.as(ronin).projects.create({
+      key: "WRKA",
+      name: "Worker approval",
+      requireAgentTaskApproval: true,
+    })
+    const issue = await api.as(bob).issues.create({
+      project: "WRKA",
+      title: "Gated work",
+      assigneeUserId: alice.id,
+    })
+    await worker.processEvents()
+
+    const created = await agent().tasks.create(issue.id, { text: "Proposed agent step" })
+    expect(created.task.awaitingApproval).toBe(true)
+
+    await worker.processEvents()
+    expect(await inbox(alice.id, issue.id)).toContainEqual({
+      kind: "needs_input",
+      summary: "claude via ronin created a task awaiting approval",
+    })
+  })
+
+  it("skips inbox items for deactivated users", async () => {
+    const deact = await api.user("wrkdeact")
+    const issue = await api.as(bob).issues.create({
+      project: "WRK",
+      title: "Deactivated recipient",
+      assigneeUserId: deact.id,
+    })
+    await worker.processEvents()
+    expect(await inbox(deact.id, issue.id)).toHaveLength(1)
+
+    await api.db.update(users).set({ deactivatedAt: new Date() }).where(eq(users.id, deact.id))
+
+    await recordEvent(api.db, {
+      type: "comment.created",
+      actor: { kind: "user", user: alice },
+      projectId: issue.projectId,
+      issueId: issue.id,
+      messageId: "2",
+      data: { mentions: [deact.id] },
+    })
+    await worker.processEvents()
+    expect(await inbox(deact.id, issue.id)).toHaveLength(1)
   })
 })
 

@@ -34,6 +34,8 @@ export const Task = z.object({
   labels: z.array(Label),
   /** Who made it. Null if board's author isn't one of ours. */
   createdBy: ActorRef.nullable(),
+  /** Who last acted on it (claimer, blocker, finisher, or creator). */
+  lastActor: ActorRef.nullable().optional(),
   /** The one actor that may claim it (board actor id), or null for anyone. */
   assignedTo: z.string().nullable(),
   /** Task ids it waits for. */

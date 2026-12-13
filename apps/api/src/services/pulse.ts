@@ -203,23 +203,27 @@ export async function getPulse(
     const issue = issueMap.get(task.issueId)
     if (!issue) continue
     const closedIssue = issue.state === "done" || issue.state === "canceled"
+    const actorRef = task.lastActor ?? task.claim?.claimedBy ?? task.createdBy
 
     if (task.claim?.claimedBy) {
       const entry = touchAgent(task.claim.claimedBy, task.updatedAt)
-      if (entry && task.state === "claimed") entry.active.push({ task, issue })
+      if (entry && task.state === "claimed" && !closedIssue) entry.active.push({ task, issue })
     }
     if (task.createdBy?.kind === "agent") {
       touchAgent(task.createdBy, task.createdAt)
     }
+    if (task.lastActor?.kind === "agent") {
+      touchAgent(task.lastActor, task.updatedAt)
+    }
 
     switch (task.state) {
       case "claimed":
-        activeLeases++
+        if (!closedIssue) activeLeases++
         break
       case "blocked": {
         if (task.awaitingApproval) {
-          awaitingApproval++
           if (!closedIssue) {
+            awaitingApproval++
             attention.push({
               id: `approval:${task.id}`,
               kind: "approval",
@@ -231,11 +235,10 @@ export async function getPulse(
             })
           }
         } else {
-          blockedQuestions++
-          const asker = task.claim?.claimedBy ?? task.createdBy
-          const entry = touchAgent(asker, task.updatedAt)
-          if (entry) entry.blockedCount++
+          const entry = touchAgent(actorRef, task.updatedAt)
           if (!closedIssue) {
+            blockedQuestions++
+            if (entry) entry.blockedCount++
             attention.push({
               id: `question:${task.id}`,
               kind: "question",
@@ -250,11 +253,10 @@ export async function getPulse(
         break
       }
       case "failed": {
-        failedTasks++
-        const owner = task.claim?.claimedBy ?? task.createdBy
-        const entry = touchAgent(owner, task.updatedAt)
+        const entry = touchAgent(actorRef, task.updatedAt)
         if (entry) entry.failedCount++
         if (!closedIssue) {
+          failedTasks++
           attention.push({
             id: `failed:${task.id}`,
             kind: "failed",
@@ -268,8 +270,8 @@ export async function getPulse(
         break
       }
       case "ready":
-        readyTasks++
         if (!closedIssue) {
+          readyTasks++
           readyQueue.push({
             task,
             issue,
@@ -278,12 +280,11 @@ export async function getPulse(
         }
         break
       case "waiting":
-        waitingTasks++
+        if (!closedIssue) waitingTasks++
         break
       case "completed": {
         completedTasks++
-        const finisher = task.claim?.claimedBy ?? task.createdBy
-        const entry = touchAgent(finisher, task.updatedAt)
+        const entry = touchAgent(actorRef, task.updatedAt)
         if (entry) entry.completedCount++
         break
       }
