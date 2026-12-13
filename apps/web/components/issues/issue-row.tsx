@@ -34,6 +34,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import { toast } from "@/components/ui/toast"
 import { buildAgentBrief } from "@/lib/agent-brief"
 import { errorMessage } from "@/lib/api"
+import { copyText } from "@/lib/clipboard"
 import { fullDateTime, isOverdue, shortAgo, shortDate } from "@/lib/format"
 import {
   isClosedState,
@@ -183,6 +184,13 @@ export function IssueRow({
   const assignee = users.find((u) => u.id === issue.assigneeUserId) ?? null
   const extraLabels = issue.labels.length - 2
 
+  const copy = (text: string, success: string) => {
+    void copyText(text).then((copied) => {
+      if (copied) toast.success(success)
+      else toast.error("Couldn't copy to the clipboard")
+    })
+  }
+
   return (
     <ContextMenu>
       <ContextMenuTrigger
@@ -206,7 +214,7 @@ export function IssueRow({
               "relative z-10 flex items-center transition-opacity",
               selected || anySelected
                 ? "opacity-100"
-                : "opacity-0 group-hover/row:opacity-100 group-focus-within/row:opacity-100"
+                : "opacity-0 group-hover/row:opacity-100 group-focus-within/row:opacity-100 pointer-coarse:opacity-100"
             )}
           >
             <Checkbox
@@ -348,21 +356,17 @@ export function IssueRow({
         </ContextMenuSub>
         <ContextMenuSeparator />
         <ContextMenuItem
-          onSelect={() => {
-            void navigator.clipboard
-              .writeText(buildAgentBrief(issue))
-              .then(() => toast.success(`Copied agent brief for ${issue.key}`))
-          }}
+          onSelect={() =>
+            copy(buildAgentBrief(issue), `Copied agent brief for ${issue.key}`)
+          }
         >
           <CopyIcon />
           Copy agent brief
         </ContextMenuItem>
         <ContextMenuItem
-          onSelect={() => {
-            void navigator.clipboard
-              .writeText(`${window.location.origin}/issues/${issue.key}`)
-              .then(() => toast.success("Link copied"))
-          }}
+          onSelect={() =>
+            copy(`${window.location.origin}/issues/${issue.key}`, "Link copied")
+          }
         >
           <LinkSimpleIcon />
           Copy link

@@ -22,6 +22,7 @@ import {
 } from "@/components/ui/toolbar"
 import { toast } from "@/components/ui/toast"
 import { buildMultiIssueBrief } from "@/lib/agent-brief"
+import { copyText } from "@/lib/clipboard"
 import { ISSUE_STATES, PRIORITIES, PRIORITY_LABEL, STATE_LABEL } from "@/lib/meta"
 import { useBulkArchiveIssues, useBulkUpdateIssues } from "@/lib/queries"
 
@@ -78,9 +79,11 @@ export function BulkActionToolbar({
   }
 
   const copyBrief = () => {
-    void navigator.clipboard
-      .writeText(buildMultiIssueBrief(selected))
-      .then(() => toast.success(`Copied agent brief for ${selected.length} issues`))
+    void copyText(buildMultiIssueBrief(selected)).then((copied) => {
+      if (copied)
+        toast.success(`Copied agent brief for ${selected.length} issues`)
+      else toast.error("Couldn't copy to the clipboard")
+    })
   }
 
   return (

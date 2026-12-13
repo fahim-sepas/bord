@@ -6,6 +6,28 @@ import remarkGfm from "remark-gfm"
 const ISSUE_KEY = /\b([A-Z][A-Z0-9]{1,9}-[1-9][0-9]*)\b/g
 const MENTION = /(^|\s)@([a-z][a-z0-9_-]{0,31})\b/g
 
+/**
+ * Prefixes that look like project keys but are really standards or technical
+ * tokens (`UTF-8`, `SHA-256`, `RFC-9110`, …): never turn those into issue links.
+ */
+const NON_ISSUE_PREFIXES = new Set([
+  "AES",
+  "CVE",
+  "CWE",
+  "ES",
+  "HTTP",
+  "IP",
+  "ISO",
+  "MD",
+  "RFC",
+  "SEP",
+  "SHA",
+  "SQL",
+  "TLS",
+  "UTF",
+  "WCAG",
+])
+
 /** Turns `API-12` into issue links and `@alice` into mention chips, outside code. */
 function linkify(text: string): React.ReactNode[] {
   const parts: React.ReactNode[] = []
@@ -14,6 +36,8 @@ function linkify(text: string): React.ReactNode[] {
   for (const match of text.matchAll(pattern)) {
     const index = match.index ?? 0
     if (match[1]) {
+      const prefix = match[1].slice(0, match[1].indexOf("-"))
+      if (NON_ISSUE_PREFIXES.has(prefix)) continue
       parts.push(text.slice(last, index))
       parts.push(
         <Link key={index} href={`/issues/${match[1]}`} className="font-mono text-[0.92em] text-sky-700 hover:underline dark:text-sky-300">
