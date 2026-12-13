@@ -14,6 +14,12 @@
 import { createHmac, timingSafeEqual } from "node:crypto"
 import { type Db, type EventLogRow, eventLog, type Tx, webhookDeliveries, webhooks } from "@bord/db"
 import { and, asc, eq, inArray, lte, sql } from "drizzle-orm"
+import {
+  allowPrivateWebhookUrls,
+  checkResolvedWebhookHost,
+  checkWebhookUrl,
+  type HostLookup,
+} from "../../api/src/services/webhook-url.ts"
 import { eventActors, toBordEvent } from "./event-log.ts"
 
 export const SIGNATURE_HEADER = "x-bord-signature-256"
@@ -60,6 +66,10 @@ export type DeliveryOptions = {
   timeoutMs?: number
   /** How many due deliveries one pass takes. */
   batch?: number
+  /** Allow delivering to loopback/private/link-local addresses (defaults to `BORD_WEBHOOK_ALLOW_PRIVATE=true` or when a custom `fetch` is passed). */
+  allowPrivateUrls?: boolean
+  /** Optional DNS lookup override (for tests). */
+  lookup?: HostLookup
 }
 
 /**
@@ -68,6 +78,10 @@ export type DeliveryOptions = {
  */
 export async function deliverDue(db: Db, options: DeliveryOptions = {}): Promise<{ delivered: number; failed: number; retried: number }> {
   const fetchFn = options.fetch ?? globalThis.fetch
+  const allowPrivate =
+    options.allowPrivateUrls !== undefined
+      ? options.allowPrivateUrls
+      : options.fetch !== undefined || allowPrivateWebhookUrls()
   const backoff = options.backoffMs ?? DEFAULT_BACKOFF_MS
   const maxAttempts = backoff.length + 1
   const now = new Date()
@@ -103,34 +117,50 @@ export async function deliverDue(db: Db, options: DeliveryOptions = {}): Promise
     const attempts = delivery.attempts + 1
     let responseStatus: number | null = null
     let error: string | null = null
+    let blocked = false
     if (!hook || !hook.active) error = "webhook is inactive"
     else if (!event) error = "event no longer exists"
     else {
-      const body = JSON.stringify(toBordEvent(event, actors))
-      try {
-        const response = await fetchFn(hook.url, {
-          method: "POST",
-          headers: {
-            "content-type": "application/json",
-            "user-agent": "bord-webhooks/0.0.1",
-            "x-bord-event": event.type,
-            "x-bord-delivery": delivery.id,
-            "x-bord-attempt": String(attempts),
-            [SIGNATURE_HEADER]: sign(hook.secret, body),
-          },
-          body,
-          signal: AbortSignal.timeout(options.timeoutMs ?? 10_000),
-          redirect: "manual",
-        })
-        responseStatus = response.status
-        await response.body?.cancel().catch(() => {})
-        if (!response.ok) error = `answered ${response.status}`
-      } catch (e) {
-        error = e instanceof Error ? e.message : String(e)
+      const urlCheck = checkWebhookUrl(hook.url, { allowPrivateUrls: allowPrivate })
+      if (!urlCheck.ok) {
+        error = urlCheck.reason
+        blocked = true
+      } else {
+        const body = JSON.stringify(toBordEvent(event, actors))
+        try {
+          if (!allowPrivate) {
+            const dnsCheck = await checkResolvedWebhookHost(urlCheck.hostname, options.lookup)
+            if (!dnsCheck.ok) {
+              error = dnsCheck.reason
+              blocked = dnsCheck.blocked
+            }
+          }
+          if (error === null) {
+            const response = await fetchFn(hook.url, {
+              method: "POST",
+              headers: {
+                "content-type": "application/json",
+                "user-agent": "bord-webhooks/0.0.1",
+                "x-bord-event": event.type,
+                "x-bord-delivery": delivery.id,
+                "x-bord-attempt": String(attempts),
+                [SIGNATURE_HEADER]: sign(hook.secret, body),
+              },
+              body,
+              signal: AbortSignal.timeout(options.timeoutMs ?? 10_000),
+              redirect: "manual",
+            })
+            responseStatus = response.status
+            await response.body?.cancel().catch(() => {})
+            if (!response.ok) error = `answered ${response.status}`
+          }
+        } catch (e) {
+          error = e instanceof Error ? e.message : String(e)
+        }
       }
     }
     const done = error === null
-    const giveUp = !done && (attempts >= maxAttempts || !hook || !hook.active || !event)
+    const giveUp = !done && (attempts >= maxAttempts || !hook || !hook.active || !event || blocked)
     await db
       .update(webhookDeliveries)
       .set({

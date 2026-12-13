@@ -53,8 +53,9 @@ export function createBoardService(config: Config, db: Db) {
 
   /** Serves `/api/board/*`: rewrites the request to act as `actor`, then hands it to board. */
   async function serve(request: Request, actor: Actor | null): Promise<Response> {
-    // Only the routes people and `vb` need, and never a `bord.*` label.
-    const refused = await guardBoardRequest(request, BOARD_BASE_PATH)
+    // Only the routes people and `vb` need, never a `bord.*` label, and bord's
+    // agent/admin/immutability rules hold on direct board writes too.
+    const refused = await guardBoardRequest(request, BOARD_BASE_PATH, actor, team)
     if (refused) return refused
     const headers = identity.headersFor(actor, actor ? await scopeOf(actor) : null, request.headers)
     const hasBody = request.method !== "GET" && request.method !== "HEAD"

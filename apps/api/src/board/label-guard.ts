@@ -1,5 +1,7 @@
 import { AsyncLocalStorage } from "node:async_hooks"
-import type { Middleware } from "@vercel/board"
+import { TASK_APPROVAL_KIND } from "@bord/contracts"
+import type { Board, MessageView, Middleware, ThreadView } from "@vercel/board"
+import { type Actor, isAdmin } from "../auth/types.ts"
 
 /**
  * Labels under `bord.` are bord's bookkeeping on board: which issue a thread
@@ -84,13 +86,46 @@ function reservedIn(path: string, body: Body): string[] {
   return reservedLabels(keysOf(body.labels))
 }
 
+const TASK_CANCEL = new RegExp(`^/tasks/(${ID})/cancel$`)
+const TASK_COMPLETE = new RegExp(`^/tasks/(${ID})/complete$`)
+const TASK_UNBLOCK = new RegExp(`^/tasks/(${ID})/unblock$`)
+const MESSAGE_MUTATE = new RegExp(`^/messages/(${ID})/(edit|delete)$`)
+
+function decodeSegment(segment: string): string | null {
+  try {
+    return decodeURIComponent(segment)
+  } catch {
+    return null
+  }
+}
+
+async function readBoardMessage(
+  team: Pick<Board, "request">,
+  id: string,
+  options: { rootOnly?: boolean } = {}
+): Promise<{ message: MessageView | null; failed?: boolean }> {
+  const query = options.rootOnly ? "?limit=1" : ""
+  const res = await team.request(`/messages/${encodeURIComponent(id)}${query}`)
+  if (res.status === 404 || res.status === 400) return { message: null }
+  if (!res.ok) return { message: null, failed: true }
+  const data = (await res.json()) as ThreadView
+  if (data.message.id === id) return { message: data.message }
+  if (options.rootOnly) return { message: null }
+  return { message: data.replies.find((m) => m.id === id) ?? null }
+}
+
 /**
  * For the `/api/board` mount: a refusal, or null to pass the request on.
  * Paths are matched as board routes them, so one with a trailing slash or an
  * empty segment (which board would normalise to another route) is refused.
  * Reads the body from a clone, so the original can still be forwarded.
  */
-export async function guardBoardRequest(request: Request, basePath: string): Promise<Response | null> {
+export async function guardBoardRequest(
+  request: Request,
+  basePath: string,
+  actor: Actor | null = null,
+  team?: Pick<Board, "request">
+): Promise<Response | null> {
   const pathname = new URL(request.url).pathname
   if (!pathname.startsWith(basePath)) return null
   const path = pathname.slice(basePath.length) || "/"
@@ -100,6 +135,12 @@ export async function guardBoardRequest(request: Request, basePath: string): Pro
   if (request.method === "GET" || request.method === "HEAD") return null
   if (request.method !== "POST" || !ALLOWED_POSTS.some((route) => route.test(path))) {
     return refuse(403, "forbidden", `${request.method} ${path} isn't open through bord`)
+  }
+
+  if (path === "/channels") {
+    if (!actor || !isAdmin(actor)) {
+      return refuse(403, "forbidden", "admins only: create projects via /api/v1/projects")
+    }
   }
 
   let body: Body = null
@@ -112,9 +153,51 @@ export async function guardBoardRequest(request: Request, basePath: string): Pro
   if (path === "/tasks" && body?.re !== undefined) {
     return refuse(403, "forbidden", "bord makes tasks of its own threads: use `bord tasks create`")
   }
+  if (
+    path === "/tasks/batch" &&
+    Array.isArray(body?.tasks) &&
+    body.tasks.some((task) => task && typeof task === "object" && (task as Record<string, unknown>).re !== undefined)
+  ) {
+    return refuse(403, "forbidden", "bord makes tasks of its own threads: use `bord tasks create`")
+  }
   const reserved = reservedIn(path, body)
   if (reserved.length > 0) {
     return refuse(403, "forbidden", `labels under ${BORD_LABEL_PREFIX} are bord's own; can't set or unset ${reserved.join(", ")}`)
   }
+
+  if (actor?.kind === "agent") {
+    if (TASK_CANCEL.test(path)) {
+      return refuse(403, "forbidden", "agents can't cancel tasks: ask a person")
+    }
+    if (TASK_COMPLETE.test(path)) {
+      if (typeof body?.result !== "string" || body.result.trim() === "") {
+        return refuse(400, "bad_request", "completing a task requires a non-empty result note")
+      }
+    }
+    const unblockMatch = TASK_UNBLOCK.exec(path)
+    if (unblockMatch && team) {
+      const taskId = decodeSegment(unblockMatch[1]!)
+      if (taskId !== null) {
+        const { message, failed } = await readBoardMessage(team, taskId, { rootOnly: true })
+        if (failed) return refuse(502, "board_error", "couldn't inspect task state")
+        if (message?.task?.state === "blocked" && message.task.blocked?.kind === TASK_APPROVAL_KIND) {
+          return refuse(403, "forbidden", "agents can't release a task held for approval: a person approves it")
+        }
+      }
+    }
+  }
+
+  const mutateMatch = MESSAGE_MUTATE.exec(path)
+  if (mutateMatch && actor && team) {
+    const messageId = decodeSegment(mutateMatch[1]!)
+    if (messageId !== null) {
+      const { message, failed } = await readBoardMessage(team, messageId)
+      if (failed) return refuse(502, "board_error", "couldn't inspect message labels")
+      if (message && reservedLabels(Object.keys(message.labels ?? {})).length > 0) {
+        return refuse(403, "forbidden", "bord-managed issue roots, tasks, and audit events can't be edited or deleted directly")
+      }
+    }
+  }
+
   return null
 }

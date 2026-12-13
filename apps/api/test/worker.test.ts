@@ -24,7 +24,7 @@ beforeAll(async () => {
   claudeKey = await api.agentKey(ronin, "claude")
   await api.as(ronin).projects.create({ key: "WRK", name: "Worker" })
   await api.db.delete(workerCursors)
-  worker = createWorker({ db: api.db, team: api.board.team }, { boardSettleMs: 0, webhooks: { backoffMs: [0, 0] } })
+  worker = createWorker({ db: api.db, team: api.board.team }, { boardSettleMs: 0, webhooks: { backoffMs: [0, 0], allowPrivateUrls: true } })
   await worker.start()
 })
 
@@ -162,6 +162,15 @@ async function hookServer(answers: number[]) {
 }
 
 describe("webhook delivery", () => {
+  let prevAllowPrivate: string | undefined
+  beforeAll(() => {
+    prevAllowPrivate = process.env.BORD_WEBHOOK_ALLOW_PRIVATE
+    process.env.BORD_WEBHOOK_ALLOW_PRIVATE = "true"
+  })
+  afterAll(() => {
+    if (prevAllowPrivate === undefined) delete process.env.BORD_WEBHOOK_ALLOW_PRIVATE
+    else process.env.BORD_WEBHOOK_ALLOW_PRIVATE = prevAllowPrivate
+  })
   beforeEach(async () => {
     // Start each case with no other webhooks active.
     for (const hook of (await api.as(ronin).webhooks.list()).items) await api.as(ronin).webhooks.delete(hook.id)

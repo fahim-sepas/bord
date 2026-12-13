@@ -1,6 +1,6 @@
 import type { BordEvent, BordEventData, BordEventType } from "@bord/contracts"
 import { type Db, type EventLogRow, eventLog, type Tx, users } from "@bord/db"
-import { and, asc, eq, gt, inArray, isNull, or, type SQL, sql } from "drizzle-orm"
+import { and, asc, eq, gt, inArray, isNull, ne, or, type SQL, sql } from "drizzle-orm"
 import type { Actor } from "../auth/types.ts"
 import { actorColumns, actorRef } from "./actors.ts"
 
@@ -66,8 +66,10 @@ export type EventFilter = {
   projectIds: string[] | null
   issueId: string | null
   types: BordEventType[] | null
-  /** The person whose per-user events (inbox) this stream may carry; null for none. */
+  /** The person whose per-user events (inbox, own agent keys) this stream may carry; null for none. */
   userId: string | null
+  /** Admins see webhook.changed and every user's agent_key.changed. */
+  isAdmin?: boolean
 }
 
 export function eventWhere(filter: EventFilter, after: number): SQL {
@@ -75,8 +77,28 @@ export function eventWhere(filter: EventFilter, after: number): SQL {
   if (filter.projectIds) where.push(inArray(eventLog.projectId, filter.projectIds))
   if (filter.issueId) where.push(eq(eventLog.issueId, filter.issueId))
   if (filter.types) where.push(inArray(eventLog.type, filter.types))
-  // Per-user events reach only their user.
-  where.push(filter.userId ? or(isNull(eventLog.userId), eq(eventLog.userId, filter.userId)) : isNull(eventLog.userId))
+  if (filter.isAdmin) {
+    // Admins see webhook.changed and every user's agent_key.changed; other per-user events (inbox) stay per-user.
+    where.push(
+      or(
+        isNull(eventLog.userId),
+        eq(eventLog.type, "agent_key.changed"),
+        filter.userId ? eq(eventLog.userId, filter.userId) : undefined
+      )
+    )
+  } else {
+    where.push(ne(eventLog.type, "webhook.changed"))
+    if (filter.userId) {
+      where.push(
+        or(
+          and(isNull(eventLog.userId), ne(eventLog.type, "agent_key.changed")),
+          eq(eventLog.userId, filter.userId)
+        )
+      )
+    } else {
+      where.push(isNull(eventLog.userId), ne(eventLog.type, "agent_key.changed"))
+    }
+  }
   return and(...where)!
 }
 
