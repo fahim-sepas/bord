@@ -74,6 +74,7 @@ export function MentionTextarea({
   placeholder,
   className,
   autoFocus,
+  disabled,
 }: {
   value: string
   onChange: (value: string) => void
@@ -83,6 +84,7 @@ export function MentionTextarea({
   placeholder?: string
   className?: string
   autoFocus?: boolean
+  disabled?: boolean
 }) {
   const client = useQueryClient()
 
@@ -99,13 +101,33 @@ export function MentionTextarea({
   )
   const byUsername = React.useMemo(() => new Map(users.map((u) => [u.username, u])), [users])
 
-  const cachedIssues = React.useMemo(() => {
+  const collectIssues = React.useCallback(() => {
     const map = new Map<string, Issue>()
     for (const [, list] of client.getQueriesData<Issue[]>({ queryKey: keys.issuesAll })) {
       for (const issue of list ?? []) map.set(issue.key, issue)
     }
     return map
   }, [client])
+
+  // Follows the query cache so #-autocomplete fills in once issues load, not just at mount.
+  const [cachedIssues, setCachedIssues] = React.useState(collectIssues)
+
+  React.useEffect(() => {
+    const sync = () => {
+      const next = collectIssues()
+      setCachedIssues((prev) => {
+        if (prev.size === next.size && [...next].every(([key, issue]) => prev.get(key) === issue)) {
+          return prev
+        }
+        return next
+      })
+    }
+    sync()
+    return client.getQueryCache().subscribe((event) => {
+      const root = event.query.queryKey[0]
+      if (root === "issues" || root === "issue") sync()
+    })
+  }, [client, collectIssues])
 
   const issueItems = React.useMemo(
     () =>
@@ -158,6 +180,7 @@ export function MentionTextarea({
         placeholder={placeholder}
         value={value}
         autoFocus={autoFocus}
+        disabled={disabled}
         onChange={(e: React.ChangeEvent<HTMLTextAreaElement>) => onChange(e.target.value)}
         onKeyDown={(e: React.KeyboardEvent<HTMLTextAreaElement>) => {
           if (e.key === "Enter" && (e.metaKey || e.ctrlKey) && !e.defaultPrevented) {
@@ -279,6 +302,7 @@ export function CommentComposer({
         onChange={setBody}
         users={users}
         onSubmit={() => void send()}
+        disabled={disabled}
         label="Comment"
         placeholder="Leave a comment… Type @ to mention, # to link issues, / for templates."
       />

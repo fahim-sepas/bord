@@ -119,6 +119,8 @@ export function TokenFilterBar({
     l: filter.label,
     n: filter.needsInput,
     q: filter.q,
+    // Deep links carry assignee ids; when users load, @<uuid> becomes @username.
+    u: users.length,
   })
   const [segments, setSegments] = React.useState<TokenInputValue>(() =>
     filterToTokens(filter, users)
@@ -126,7 +128,12 @@ export function TokenFilterBar({
   const [syncedKey, setSyncedKey] = React.useState(filterKey)
   if (filterKey !== syncedKey) {
     setSyncedKey(filterKey)
-    setSegments(filterToTokens(filter, users))
+    const next = filterToTokens(filter, users)
+    // The debounced echo of what was typed trims trailing spaces. If only whitespace
+    // differs, keep the local segments so spaces aren't eaten mid-typing.
+    const localText = segments.filter((seg) => typeof seg === "string").join(" ")
+    const nextText = next.filter((seg) => typeof seg === "string").join(" ")
+    if (localText.trim() !== nextText.trim() || localText === nextText) setSegments(next)
   }
 
   const debounceRef = React.useRef<ReturnType<typeof setTimeout> | undefined>(undefined)

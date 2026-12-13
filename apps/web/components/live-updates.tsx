@@ -104,6 +104,12 @@ function record(pending: PendingFlush, event: BordEvent) {
       pending.prefixes.add("approvals")
       pending.prefixes.add("pulse")
       break
+    case "agent_key.changed":
+      pending.prefixes.add("agentKeys")
+      break
+    case "webhook.changed":
+      pending.prefixes.add("webhooks")
+      break
   }
 }
 

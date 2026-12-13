@@ -126,14 +126,18 @@ export function IssuesView({
 
   const touched = params.has("f")
   const userFilter = touched || !initial ? filterFromSearchParams(params) : initial
-  // On a project page: the URL (a shared link) wins, then `initialLayout` if given, then the
-  // layout last picked for this project in this browser. IssuesView renders only in the browser (behind its
-  // project query), so storage is readable here.
+  // A project page, or a saved view saved as board, can show the board. The URL (a shared
+  // link) wins, then a choice made here, then `initialLayout`, then the layout last picked for
+  // this project in this browser. IssuesView renders only in the browser (behind its project
+  // query), so storage is readable here.
   const [preferred, setPreferred] = React.useState<Layout | null>(() =>
     project ? storedLayout(project.id) : null
   )
+  const canUseBoard = Boolean(project || initialLayout === "board")
   const layout: Layout =
-    project && (params.get("layout") ?? initialLayout ?? preferred) === "board" ? "board" : "list"
+    canUseBoard && (params.get("layout") ?? preferred ?? initialLayout ?? "list") === "board"
+      ? "board"
+      : "list"
   const filter = mergeFilters(base, userFilter)
 
   const issues = useIssues(filter)
@@ -143,6 +147,15 @@ export function IssuesView({
   const [saveOpen, setSaveOpen] = React.useState(false)
   const [peekKey, setPeekKey] = React.useState<string | null>(null)
   const [selectedIds, setSelectedIds] = React.useState<ReadonlySet<string>>(() => new Set())
+
+  // A changed filter or layout can hide selected rows; drop the selection so they don't
+  // reappear as selected later.
+  const selectionKey = `${filterToSearchParams(filter).toString()}|${layout}`
+  const [syncedSelectionKey, setSyncedSelectionKey] = React.useState(selectionKey)
+  if (selectionKey !== syncedSelectionKey) {
+    setSyncedSelectionKey(selectionKey)
+    setSelectedIds(new Set())
+  }
 
   const toggleSelect = React.useCallback((id: string) => {
     setSelectedIds((prev) => {
@@ -215,14 +228,14 @@ export function IssuesView({
                 Save view
               </Button>
             ) : null}
-            {project ? (
+            {canUseBoard ? (
               <SegmentedControl
                 value={layout}
                 onValueChange={(value) => {
                   const next = value as Layout | null
                   if (!next || next === layout) return
                   setPreferred(next)
-                  storeLayout(project.id, next)
+                  if (project) storeLayout(project.id, next)
                   setFilter(userFilter, next)
                 }}
                 aria-label="Layout"
@@ -239,12 +252,16 @@ export function IssuesView({
           </div>
         </div>
         {description}
+        {/* TokenFilterBar already shows state, priority, assignee, label and needs:input as
+            removable tokens, so chips only add the project dimension (when not hidden). */}
         <FilterChips
-          filter={userFilter}
-          onChange={(f) => setFilter(f)}
+          filter={{ ...userFilter, label: undefined, needsInput: undefined }}
+          onChange={(next) =>
+            setFilter({ ...next, label: userFilter.label, needsInput: userFilter.needsInput })
+          }
           projects={projects}
           users={users}
-          hidden={hidden}
+          hidden={[...hidden, "state", "priority", "assignee", "label"]}
         />
       </div>
 
