@@ -164,8 +164,9 @@ function TasksPanel({ issue }: { issue: Issue }) {
   const openTasks = sorted.filter((task) => isTaskOpen(task.state))
   const closedTasks = sorted.filter((task) => !isTaskOpen(task.state))
   const visible = showClosed ? sorted : openTasks
-  const completed = tasks.filter((task) => task.state === "completed").length
-  const pct = tasks.length === 0 ? 0 : (completed / tasks.length) * 100
+  const liveTasks = tasks.filter((task) => task.state !== "canceled")
+  const completed = liveTasks.filter((task) => task.state === "completed").length
+  const pct = liveTasks.length === 0 ? 0 : (completed / liveTasks.length) * 100
   const held = tasks.filter((task) => task.awaitingApproval)
 
   return (
@@ -179,7 +180,7 @@ function TasksPanel({ issue }: { issue: Issue }) {
         </h2>
         {tasksQuery.data ? (
           <span className="text-[0.6875rem] text-muted-foreground tabular-nums">
-            {completed}/{tasks.length}
+            {completed}/{liveTasks.length}
           </span>
         ) : null}
         {tasksQuery.data ? (
@@ -267,21 +268,24 @@ function TasksPanel({ issue }: { issue: Issue }) {
           No tasks yet. Break the work down so agents can pick it up.
         </p>
       ) : viewMode === "waterfall" ? (
-        <TaskWaterfallView tasks={tasks} />
+        <TaskWaterfallView tasks={tasks} onSelectListView={() => setViewMode("list")} />
       ) : viewMode === "tree" ? (
-        <TaskDependencyTree tasks={tasks} />
+        <TaskDependencyTree tasks={tasks} onSelectListView={() => setViewMode("list")} />
       ) : (
         <div className="flex flex-col gap-2">
           {visible.length > 0 ? (
             <ul className="flex flex-col gap-2">
               {visible.map((task) => (
-                <TaskRow
-                  key={task.id}
-                  issueKey={issue.key}
-                  task={task}
-                  myActorId={myActorId}
-                  runner={runner}
-                />
+                  <TaskRow
+                    key={task.id}
+                    issueKey={issue.key}
+                    task={task}
+                    canceledIds={
+                      new Set(tasks.filter((t) => t.state === "canceled").map((t) => t.id))
+                    }
+                    myActorId={myActorId}
+                    runner={runner}
+                  />
               ))}
             </ul>
           ) : null}
@@ -302,11 +306,13 @@ function TasksPanel({ issue }: { issue: Issue }) {
   )
 }
 
-function parsePlanLines(raw: string): string[] {
-  return raw
-    .split("\n")
-    .map((line) => line.replace(/^\s*(?:[-*+]|\d+[.)]|\[[ xX]\])\s+/, "").trim())
-    .filter(Boolean)
+function parsePlanEntries(raw: string): { lineIndex: number; text: string }[] {
+  const entries: { lineIndex: number; text: string }[] = []
+  raw.split("\n").forEach((line, lineIndex) => {
+    const cleaned = line.replace(/^\s*(?:[-*+]|\d+[.)]|\[[ xX]\])\s+/, "").trim()
+    if (cleaned) entries.push({ lineIndex, text: cleaned })
+  })
+  return entries
 }
 
 function CreateTaskForm({
@@ -339,20 +345,21 @@ function CreateTaskForm({
     [waitable]
   )
 
-  const planSteps = React.useMemo(() => parsePlanLines(batchText), [batchText])
+  const planEntries = React.useMemo(() => parsePlanEntries(batchText), [batchText])
 
   async function submit() {
     if (busy) return
     if (mode === "batch") {
-      if (planSteps.length === 0) return
+      if (planEntries.length === 0) return
       setBusy(true)
+      const rawLines = batchText.split("\n")
+      let prevId: string | null = null
+      let createdCount = 0
       try {
-        let prevId: string | null = null
-        let createdCount = 0
-        for (const step of planSteps) {
-          const stepNeeds = chainSequentially && prevId ? [prevId] : needs
+        for (const entry of planEntries) {
+          const stepNeeds = chainSequentially && prevId ? [prevId] : []
           const created = await api.tasks.create(issue.key, {
-            text: step,
+            text: entry.text,
             needs: stepNeeds,
             claim: false,
           })
@@ -365,8 +372,17 @@ function CreateTaskForm({
         )
         onClose()
       } catch (error) {
+        if (createdCount > 0) {
+          const nextEntry = planEntries[createdCount]
+          const remaining = nextEntry ? rawLines.slice(nextEntry.lineIndex).join("\n") : ""
+          setBatchText(remaining)
+        }
         invalidate()
-        toast.error(errorMessage(error))
+        toast.error(
+          createdCount > 0
+            ? `Added ${createdCount} of ${planEntries.length} tasks before error: ${errorMessage(error)}`
+            : errorMessage(error)
+        )
       } finally {
         setBusy(false)
       }
@@ -419,9 +435,9 @@ function CreateTaskForm({
           <SegmentedControlItem value="single">Single task</SegmentedControlItem>
           <SegmentedControlItem value="batch">Plan breakdown</SegmentedControlItem>
         </SegmentedControl>
-        {mode === "batch" && planSteps.length > 0 ? (
+        {mode === "batch" && planEntries.length > 0 ? (
           <span className="text-[0.6875rem] text-muted-foreground tabular-nums">
-            {planSteps.length} step{planSteps.length === 1 ? "" : "s"}
+            {planEntries.length} step{planEntries.length === 1 ? "" : "s"}
           </span>
         ) : null}
       </div>
@@ -546,11 +562,11 @@ function CreateTaskForm({
         <Button
           type="submit"
           size="sm"
-          disabled={busy || (mode === "single" ? !text.trim() : planSteps.length === 0)}
+          disabled={busy || (mode === "single" ? !text.trim() : planEntries.length === 0)}
         >
           {busy ? <Spinner className="size-3.5" /> : null}
           {mode === "batch"
-            ? `Create ${planSteps.length || ""} task${planSteps.length === 1 ? "" : "s"}`
+            ? `Create ${planEntries.length || ""} task${planEntries.length === 1 ? "" : "s"}`
             : "Add task"}
         </Button>
       </div>
@@ -561,11 +577,13 @@ function CreateTaskForm({
 function TaskRow({
   issueKey,
   task,
+  canceledIds,
   myActorId,
   runner,
 }: {
   issueKey: string
   task: Task
+  canceledIds: Set<string>
   myActorId: string | null
   runner: TaskRunner
 }) {
@@ -587,7 +605,7 @@ function TaskRow({
     ? "bg-amber-500/15 text-amber-700 dark:text-amber-300"
     : TASK_STATE_TONE[state]
   const question = task.blocked?.reason ?? null
-  const asker = task.claim?.claimedBy ?? task.createdBy
+  const asker = task.lastActor ?? task.claim?.claimedBy ?? task.createdBy
 
   async function claimTask() {
     await runner.run(
@@ -743,11 +761,15 @@ function TaskRow({
               onClick={() =>
                 void runner.run(
                   task.id,
-                  () =>
-                    api.tasks.create(issueKey, {
-                      text: task.text,
-                      needs: task.needs,
-                    }),
+                  async () => {
+                    const created = await api.tasks.create(issueKey, {
+                      text: task.text.slice(0, 10_000),
+                      needs: task.needs.filter((id) => !canceledIds.has(id)),
+                    })
+                    await api.tasks.cancel(task.id, {
+                      reason: `Re-queued as task #${created.task.id}`,
+                    })
+                  },
                   "Re-queued fresh task"
                 )
               }

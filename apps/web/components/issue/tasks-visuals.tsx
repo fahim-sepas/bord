@@ -103,10 +103,33 @@ export function buildTaskHierarchy(tasks: Task[]): TaskTreeNode[] {
   return tasks.filter((t) => !parentOf.has(t.id)).map(build)
 }
 
-export function TaskWaterfallView({ tasks }: { tasks: Task[] }) {
+export function TaskWaterfallView({
+  tasks,
+  onSelectListView,
+}: {
+  tasks: Task[]
+  onSelectListView?: () => void
+}) {
   const [controller] = React.useState(createWaterfallController)
   const [selectedId, setSelectedId] = React.useState<string | null>(null)
-  const [now] = React.useState(() => Date.now())
+  const hasActive = React.useMemo(
+    () =>
+      tasks.some(
+        (t) =>
+          t.state === "claimed" ||
+          t.state === "blocked" ||
+          t.state === "ready" ||
+          t.state === "waiting"
+      ),
+    [tasks]
+  )
+  const [now, setNow] = React.useState(() => Date.now())
+
+  React.useEffect(() => {
+    if (!hasActive) return
+    const id = window.setInterval(() => setNow(Date.now()), 5000)
+    return () => window.clearInterval(id)
+  }, [hasActive])
 
   const byId = React.useMemo(() => new Map(tasks.map((t) => [t.id, t])), [tasks])
 
@@ -235,6 +258,15 @@ export function TaskWaterfallView({ tasks }: { tasks: Task[] }) {
                     <span className="size-4 shrink-0" aria-hidden />
                   )}
                   <span className="truncate font-medium">{item.label}</span>
+                  {task.needs.length > 1 ? (
+                    <Badge
+                      variant="outline"
+                      className="ml-auto h-4 shrink-0 px-1 text-[0.5625rem] font-normal text-muted-foreground tabular-nums"
+                      title={`Waits for ${task.needs.length} tasks: ${task.needs.map((id) => `#${id}`).join(", ")}`}
+                    >
+                      +{task.needs.length - 1} more dep{task.needs.length - 1 === 1 ? "" : "s"}
+                    </Badge>
+                  ) : null}
                 </WaterfallRowHeader>
 
                 <WaterfallCell className="flex items-center border-b border-border/60 px-2 py-1.5 group-data-selected/wrow:bg-accent/60">
@@ -265,12 +297,20 @@ export function TaskWaterfallView({ tasks }: { tasks: Task[] }) {
         </Waterfall>
       </div>
 
-      {selectedTask ? <TaskDetailPreview task={selectedTask} /> : null}
+      {selectedTask ? (
+        <TaskDetailPreview task={selectedTask} onSelectListView={onSelectListView} />
+      ) : null}
     </div>
   )
 }
 
-export function TaskDependencyTree({ tasks }: { tasks: Task[] }) {
+export function TaskDependencyTree({
+  tasks,
+  onSelectListView,
+}: {
+  tasks: Task[]
+  onSelectListView?: () => void
+}) {
   const [selectedId, setSelectedId] = React.useState<string | null>(null)
   const byId = React.useMemo(() => new Map(tasks.map((t) => [t.id, t])), [tasks])
   const roots = React.useMemo(() => buildTaskHierarchy(tasks), [tasks])
@@ -305,7 +345,9 @@ export function TaskDependencyTree({ tasks }: { tasks: Task[] }) {
           <TaskTreeNodes nodes={roots} />
         </Tree>
       </div>
-      {selectedTask ? <TaskDetailPreview task={selectedTask} /> : null}
+      {selectedTask ? (
+        <TaskDetailPreview task={selectedTask} onSelectListView={onSelectListView} />
+      ) : null}
     </div>
   )
 }
@@ -329,6 +371,15 @@ function TaskTreeNodes({ nodes }: { nodes: TaskTreeNode[] }) {
           )}
           <Badge className={cn("h-4.5 shrink-0 px-1.5 text-[0.625rem]", tone)}>{label}</Badge>
           <span className="min-w-0 flex-1 truncate font-medium">{firstLine(task.text)}</span>
+          {task.needs.length > 1 ? (
+            <Badge
+              variant="outline"
+              className="h-4 shrink-0 px-1 text-[0.5625rem] font-normal text-muted-foreground tabular-nums"
+              title={`Waits for ${task.needs.length} tasks: ${task.needs.map((id) => `#${id}`).join(", ")}`}
+            >
+              +{task.needs.length - 1} more dep{task.needs.length - 1 === 1 ? "" : "s"}
+            </Badge>
+          ) : null}
           {node.descendants > 0 ? (
             <span className="inline-flex shrink-0 items-center gap-0.5 rounded-full bg-muted px-1.5 py-0.5 text-[0.625rem] text-muted-foreground tabular-nums">
               <LightningIcon className="size-2.5 text-amber-500" weight="fill" aria-hidden />
@@ -347,8 +398,14 @@ function TaskTreeNodes({ nodes }: { nodes: TaskTreeNode[] }) {
   })
 }
 
-function TaskDetailPreview({ task }: { task: Task }) {
-  const actor = task.claim?.claimedBy ?? task.createdBy
+function TaskDetailPreview({
+  task,
+  onSelectListView,
+}: {
+  task: Task
+  onSelectListView?: () => void
+}) {
+  const actor = task.lastActor ?? task.claim?.claimedBy ?? task.createdBy
   return (
     <div className="flex flex-col gap-2 rounded-lg border bg-muted/20 p-3 text-xs">
       <div className="flex items-center gap-2">
@@ -376,6 +433,14 @@ function TaskDetailPreview({ task }: { task: Task }) {
       ) : null}
       {task.reason ? (
         <p className="rounded-md bg-muted p-2 text-xs text-muted-foreground">{task.reason}</p>
+      ) : null}
+      {onSelectListView ? (
+        <div className="flex items-center justify-between gap-2 border-t pt-2 text-[0.6875rem] text-muted-foreground">
+          <span>Read-only preview</span>
+          <Button variant="ghost" size="xs" onClick={onSelectListView}>
+            Switch to List view to act on this task
+          </Button>
+        </div>
       ) : null}
     </div>
   )

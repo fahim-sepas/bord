@@ -7,6 +7,7 @@
  */
 import {
   type ActorRef,
+  boardActorId,
   type ClaimedTask,
   type CreatedTask,
   issueKey,
@@ -21,14 +22,14 @@ import {
   TASK_QUESTION_KIND,
   type TaskState,
 } from "@bord/contracts"
-import { type Db, issues, projects } from "@bord/db"
+import { type Db, eventLog, issues, projects } from "@bord/db"
 import type { Board, MessageView, TasksPage } from "@vercel/board"
-import { and, eq, inArray, isNull, type SQL } from "drizzle-orm"
+import { and, desc, eq, inArray, isNull, type SQL } from "drizzle-orm"
 import type { Actor } from "../auth/types.ts"
 import type { BoardActorClient } from "../board/gateway.ts"
 import type { BoardService } from "../board/index.ts"
 import { ApiError, badRequest, forbidden, notFound } from "../http/errors.ts"
-import { resolveBoardActors } from "./actors.ts"
+import { actorRef, resolveBoardActors } from "./actors.ts"
 import { applyDerivedState, type DerivedTrigger, recordEvent } from "./derived-state.ts"
 import { findProject } from "./projects.ts"
 
@@ -117,33 +118,96 @@ function actorIdsOf(message: MessageView): string[] {
   return [task.by, ...(task.claim ? [task.claim.actor] : [])]
 }
 
-export function toTask(message: MessageView, actors: Map<string, ActorRef | null>, now = Date.now()): Task {
+export type TaskViewMeta = {
+  updatedAt?: string | null
+  lastActor?: ActorRef | null
+}
+
+export function toTask(
+  message: MessageView,
+  actors: Map<string, ActorRef | null>,
+  now = Date.now(),
+  meta?: TaskViewMeta
+): Task {
   const task = message.task!
   const state = effectiveState(message, now)
   const claim = state === "claimed" && task.claim ? task.claim : null
+  const createdBy = actors.get(task.by) ?? null
+  const claimView = claim ? { actor: claim.actor, claimedBy: actors.get(claim.actor) ?? null, until: claim.until } : null
+  const fallbackClaimActor = task.claim ? (actors.get(task.claim.actor) ?? null) : null
+  const lastActor = claimView?.claimedBy ?? meta?.lastActor ?? fallbackClaimActor ?? createdBy
+  const baseUpdatedAt = message.editedAt ?? message.createdAt
+  const updatedAt =
+    meta?.updatedAt && Date.parse(meta.updatedAt) > Date.parse(baseUpdatedAt)
+      ? meta.updatedAt
+      : baseUpdatedAt
   return {
     id: message.id,
     issueId: message.labels[TASK_ISSUE_LABEL]!,
     text: message.text,
     state,
     labels: userLabels(message.labels),
-    createdBy: actors.get(task.by) ?? null,
+    createdBy,
+    lastActor,
     assignedTo: task.for,
     needs: task.needs,
-    claim: claim ? { actor: claim.actor, claimedBy: actors.get(claim.actor) ?? null, until: claim.until } : null,
+    claim: claimView,
     blocked: task.blocked ? { kind: task.blocked.kind, reason: task.blocked.reason } : null,
     result: task.result,
     reason: task.reason,
     awaitingApproval: task.state === "blocked" && task.blocked?.kind === TASK_APPROVAL_KIND,
     createdAt: message.createdAt,
-    updatedAt: message.editedAt ?? message.createdAt,
+    updatedAt,
   }
 }
 
 export async function toTasks(db: Db, messages: MessageView[]): Promise<Task[]> {
-  const actors = await resolveBoardActors(db, messages.flatMap(actorIdsOf))
+  if (messages.length === 0) return []
+  const taskIds = messages.map((m) => m.id)
+  const eventRows = await db
+    .select({
+      messageId: eventLog.messageId,
+      actorUserId: eventLog.actorUserId,
+      actorAgentName: eventLog.actorAgentName,
+      at: eventLog.at,
+    })
+    .from(eventLog)
+    .where(and(eq(eventLog.type, "task.changed"), inArray(eventLog.messageId, taskIds)))
+    .orderBy(desc(eventLog.id))
+
+  const latestAt = new Map<string, Date>()
+  const latestActor = new Map<string, { userId: string; agentName: string | null }>()
+  for (const row of eventRows) {
+    if (!row.messageId) continue
+    if (!latestAt.has(row.messageId)) latestAt.set(row.messageId, row.at)
+    if (row.actorUserId && !latestActor.has(row.messageId)) {
+      latestActor.set(row.messageId, { userId: row.actorUserId, agentName: row.actorAgentName })
+    }
+  }
+
+  const actorIds = [
+    ...messages.flatMap(actorIdsOf),
+    ...[...latestActor.values()].map((a) => boardActorId(a.userId)),
+  ]
+  const actors = await resolveBoardActors(db, actorIds)
   const now = Date.now()
-  return messages.map((m) => toTask(m, actors, now))
+  return messages.map((m) => {
+    const evActor = latestActor.get(m.id)
+    let eventActorRef: ActorRef | null = null
+    if (evActor) {
+      const baseUser = actors.get(boardActorId(evActor.userId))
+      if (baseUser && baseUser.kind === "user") {
+        eventActorRef = actorRef(
+          { id: baseUser.userId, username: baseUser.username, displayName: baseUser.displayName },
+          evActor.agentName ? { id: null, name: evActor.agentName } : null
+        )
+      }
+    }
+    return toTask(m, actors, now, {
+      updatedAt: latestAt.get(m.id)?.toISOString() ?? null,
+      lastActor: eventActorRef,
+    })
+  })
 }
 
 // ── reading tasks from board ────────────────────────────────────────────────
@@ -459,7 +523,15 @@ export async function createTask(
     }
   }
 
-  await afterTaskChange(deps, actor, issue, message, boardEvent, { claimed: claim })
+  await afterTaskChange(
+    deps,
+    actor,
+    issue,
+    message,
+    boardEvent,
+    { claimed: claim },
+    gated ? "awaiting_approval" : undefined
+  )
   const [task] = await toTasks(deps.db, [message])
   return {
     task: task!,

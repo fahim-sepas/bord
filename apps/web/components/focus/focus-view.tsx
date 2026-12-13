@@ -125,12 +125,81 @@ const QUICK_REPLIES = [
   "Keep scope minimal for this issue and note follow-ups.",
 ]
 
+const MAX_TASK_TEXT = 10_000
+const DESKTOP_MEDIA = "(min-width: 768px)"
+
+function subscribeDesktop(onChange: () => void) {
+  const mq = window.matchMedia(DESKTOP_MEDIA)
+  mq.addEventListener("change", onChange)
+  return () => mq.removeEventListener("change", onChange)
+}
+
+function getDesktopSnapshot() {
+  return window.matchMedia(DESKTOP_MEDIA).matches
+}
+
+function getDesktopServerSnapshot() {
+  return true
+}
+
+function useIsDesktop() {
+  return React.useSyncExternalStore(
+    subscribeDesktop,
+    getDesktopSnapshot,
+    getDesktopServerSnapshot
+  )
+}
+
+/** Tracks recent `g` presses so standalone shortcuts like `a` don't collide with `G A`. */
+function useAfterGPrefix(windowMs = 1200) {
+  const lastGAt = React.useRef(0)
+
+  React.useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.metaKey || event.ctrlKey || event.altKey) return
+      const target = event.target as HTMLElement | null
+      if (
+        target &&
+        (target.tagName === "INPUT" ||
+          target.tagName === "TEXTAREA" ||
+          target.tagName === "SELECT" ||
+          target.isContentEditable)
+      ) {
+        return
+      }
+      if (event.key.toLowerCase() === "g") {
+        lastGAt.current = Date.now()
+      }
+    }
+    window.addEventListener("keydown", onKeyDown, { capture: true })
+    return () => window.removeEventListener("keydown", onKeyDown, { capture: true })
+  }, [])
+
+  return React.useCallback(() => Date.now() - lastGAt.current < windowMs, [windowMs])
+}
+
+function buildRetryText(originalText: string, reason: string | null, guidance: string): string {
+  const trimmed = guidance.trim()
+  if (!trimmed) return originalText.slice(0, MAX_TASK_TEXT)
+  const reasonText = (reason ?? "unknown").slice(0, 500)
+  const suffix = `\n\n---\n**Retry guidance (previous attempt failed: ${reasonText}):**\n${trimmed}`
+  if (originalText.length + suffix.length <= MAX_TASK_TEXT) {
+    return `${originalText}${suffix}`
+  }
+  if (suffix.length >= MAX_TASK_TEXT) {
+    return suffix.slice(0, MAX_TASK_TEXT).trim()
+  }
+  const available = MAX_TASK_TEXT - suffix.length - 1
+  return `${originalText.slice(0, Math.max(0, available))}…${suffix}`
+}
+
 function firstLine(text: string) {
   return text.split("\n")[0]?.trim() || text.trim()
 }
 
 export function FocusView() {
   const router = useRouter()
+  const isDesktop = useIsDesktop()
   const [deck, setDeck] = React.useState<DeckFilter>("all")
   const [project, setProject] = React.useState<string>("all")
   const [selectedId, setSelectedId] = React.useState<string | null>(null)
@@ -345,119 +414,140 @@ export function FocusView() {
             </Button>
           </EmptyContent>
         </Empty>
-      ) : (
-        <Resizable autoSaveId="bord.focus.split" className="min-h-0 flex-1">
-          <ResizablePanel id="focus-queue" defaultSize={38} minSize={24} maxSize={58}>
-            <div className="flex items-center justify-between border-b bg-muted/25 px-3 py-1.5 text-[0.6875rem] text-muted-foreground">
-              <span>Ranked by leverage &amp; wait time</span>
-              <span className="inline-flex items-center gap-1">
-                <Kbd>J</Kbd>
-                <Kbd>K</Kbd>
-                <span>navigate</span>
-              </span>
+      ) : (() => {
+        const queueHeader = (
+          <div className="flex items-center justify-between border-b bg-muted/25 px-3 py-1.5 text-[0.6875rem] text-muted-foreground">
+            <span>Ranked by leverage &amp; wait time</span>
+            <span className="inline-flex items-center gap-1">
+              <Kbd>J</Kbd>
+              <Kbd>K</Kbd>
+              <span>navigate</span>
+            </span>
+          </div>
+        )
+
+        const queueList = (
+          <ul
+            aria-label="Human decision queue"
+            className="flex min-h-0 flex-1 flex-col divide-y divide-border/60 overflow-y-auto"
+          >
+            {filtered.map((item) => {
+              const active = selected?.id === item.id
+              const meta = KIND_META[item.kind]
+              const Icon = meta.icon
+              const actor =
+                item.task?.lastActor ?? item.task?.claim?.claimedBy ?? item.task?.createdBy ?? null
+              return (
+                <li key={item.id}>
+                  <button
+                    type="button"
+                    onClick={() => setSelectedId(item.id)}
+                    onMouseEnter={() => prefetch(item.issue.key)}
+                    aria-current={active ? "true" : undefined}
+                    className={cn(
+                      "flex w-full flex-col gap-1.5 border-l-2 px-3.5 py-3 text-left transition-colors outline-none",
+                      meta.accent,
+                      active
+                        ? "bg-accent/70 text-foreground"
+                        : "hover:bg-muted/50 focus-visible:bg-muted/50"
+                    )}
+                  >
+                    <div className="flex items-center gap-1.5 text-[0.6875rem]">
+                      <span
+                        className={cn(
+                          "inline-flex items-center gap-1 rounded-full px-1.5 py-0.5 text-[0.625rem] font-semibold",
+                          meta.badge
+                        )}
+                      >
+                        <Icon className="size-3" weight="bold" aria-hidden />
+                        {meta.label}
+                      </span>
+                      {item.leverage > 0 ? (
+                        <span className="inline-flex items-center gap-0.5 rounded-full bg-foreground/8 px-1.5 py-0.5 text-[0.625rem] font-medium text-foreground tabular-nums">
+                          <LightningIcon className="size-2.5 text-amber-500" weight="fill" aria-hidden />
+                          {item.kind === "review"
+                            ? `${item.leverage} proof${item.leverage === 1 ? "" : "s"}`
+                            : `unblocks ${item.leverage}`}
+                        </span>
+                      ) : null}
+                      <span
+                        className="ml-auto text-[0.6875rem] text-muted-foreground tabular-nums"
+                        title={fullDateTime(item.waitingSince)}
+                      >
+                        {timeAgo(item.waitingSince)}
+                      </span>
+                    </div>
+
+                    <div className="flex items-center gap-1.5 text-xs">
+                      <PriorityIcon priority={item.issue.priority} className="size-3.5 shrink-0" />
+                      <span className="shrink-0 font-mono text-[0.6875rem] text-muted-foreground">
+                        {item.issue.key}
+                      </span>
+                      <span className="truncate font-medium">{item.issue.title}</span>
+                    </div>
+
+                    {item.kind === "question" && item.task?.blocked?.reason ? (
+                      <p className="line-clamp-2 text-xs text-amber-900/90 dark:text-amber-100/90">
+                        “{item.task.blocked.reason}”
+                      </p>
+                    ) : item.kind === "approval" && item.task ? (
+                      <p className="line-clamp-2 text-xs text-muted-foreground">
+                        {firstLine(item.task.text)}
+                      </p>
+                    ) : item.kind === "failed" && item.task?.reason ? (
+                      <p className="line-clamp-2 text-xs text-destructive/90">
+                        {item.task.reason}
+                      </p>
+                    ) : item.kind === "review" && item.completedTasks[0]?.result ? (
+                      <p className="line-clamp-2 font-mono text-[0.6875rem] text-muted-foreground">
+                        {firstLine(item.completedTasks[0].result)}
+                      </p>
+                    ) : null}
+
+                    {actor ? (
+                      <div className="flex items-center gap-1.5 text-[0.6875rem] text-muted-foreground">
+                        <ActorAvatar actor={actor} size="xs" />
+                        <ActorName actor={actor} />
+                      </div>
+                    ) : null}
+                  </button>
+                </li>
+              )
+            })}
+          </ul>
+        )
+
+        const workbench = selected ? (
+          <DecisionWorkbench
+            key={selected.id}
+            item={selected}
+            onResolved={advanceAfterResolve}
+          />
+        ) : null
+
+        return isDesktop ? (
+          <Resizable autoSaveId="bord.focus.split" className="min-h-0 flex-1">
+            <ResizablePanel id="focus-queue" defaultSize={38} minSize={24} maxSize={58}>
+              {queueHeader}
+              {queueList}
+            </ResizablePanel>
+
+            <ResizableHandle aria-label="Resize decision queue and workbench" />
+
+            <ResizablePanel id="focus-workbench" defaultSize={62} minSize={40}>
+              {workbench}
+            </ResizablePanel>
+          </Resizable>
+        ) : (
+          <div className="flex min-h-0 flex-1 flex-col overflow-y-auto">
+            <div className="flex max-h-60 shrink-0 flex-col border-b">
+              {queueHeader}
+              {queueList}
             </div>
-            <ul
-              aria-label="Human decision queue"
-              className="flex min-h-0 flex-1 flex-col overflow-y-auto divide-y divide-border/60"
-            >
-              {filtered.map((item) => {
-                const active = selected?.id === item.id
-                const meta = KIND_META[item.kind]
-                const Icon = meta.icon
-                const actor = item.task?.claim?.claimedBy ?? item.task?.createdBy ?? null
-                return (
-                  <li key={item.id}>
-                    <button
-                      type="button"
-                      onClick={() => setSelectedId(item.id)}
-                      onMouseEnter={() => prefetch(item.issue.key)}
-                      aria-current={active ? "true" : undefined}
-                      className={cn(
-                        "flex w-full flex-col gap-1.5 border-l-2 px-3.5 py-3 text-left transition-colors outline-none",
-                        meta.accent,
-                        active
-                          ? "bg-accent/70 text-foreground"
-                          : "hover:bg-muted/50 focus-visible:bg-muted/50"
-                      )}
-                    >
-                      <div className="flex items-center gap-1.5 text-[0.6875rem]">
-                        <span
-                          className={cn(
-                            "inline-flex items-center gap-1 rounded-full px-1.5 py-0.5 text-[0.625rem] font-semibold",
-                            meta.badge
-                          )}
-                        >
-                          <Icon className="size-3" weight="bold" aria-hidden />
-                          {meta.label}
-                        </span>
-                        {item.leverage > 0 ? (
-                          <span className="inline-flex items-center gap-0.5 rounded-full bg-foreground/8 px-1.5 py-0.5 text-[0.625rem] font-medium text-foreground tabular-nums">
-                            <LightningIcon className="size-2.5 text-amber-500" weight="fill" aria-hidden />
-                            {item.kind === "review"
-                              ? `${item.leverage} proof${item.leverage === 1 ? "" : "s"}`
-                              : `unblocks ${item.leverage}`}
-                          </span>
-                        ) : null}
-                        <span
-                          className="ml-auto text-[0.6875rem] text-muted-foreground tabular-nums"
-                          title={fullDateTime(item.waitingSince)}
-                        >
-                          {timeAgo(item.waitingSince)}
-                        </span>
-                      </div>
-
-                      <div className="flex items-center gap-1.5 text-xs">
-                        <PriorityIcon priority={item.issue.priority} className="size-3.5 shrink-0" />
-                        <span className="shrink-0 font-mono text-[0.6875rem] text-muted-foreground">
-                          {item.issue.key}
-                        </span>
-                        <span className="truncate font-medium">{item.issue.title}</span>
-                      </div>
-
-                      {item.kind === "question" && item.task?.blocked?.reason ? (
-                        <p className="line-clamp-2 text-xs text-amber-900/90 dark:text-amber-100/90">
-                          “{item.task.blocked.reason}”
-                        </p>
-                      ) : item.kind === "approval" && item.task ? (
-                        <p className="line-clamp-2 text-xs text-muted-foreground">
-                          {firstLine(item.task.text)}
-                        </p>
-                      ) : item.kind === "failed" && item.task?.reason ? (
-                        <p className="line-clamp-2 text-xs text-destructive/90">
-                          {item.task.reason}
-                        </p>
-                      ) : item.kind === "review" && item.completedTasks[0]?.result ? (
-                        <p className="line-clamp-2 font-mono text-[0.6875rem] text-muted-foreground">
-                          {firstLine(item.completedTasks[0].result)}
-                        </p>
-                      ) : null}
-
-                      {actor ? (
-                        <div className="flex items-center gap-1.5 text-[0.6875rem] text-muted-foreground">
-                          <ActorAvatar actor={actor} size="xs" />
-                          <ActorName actor={actor} />
-                        </div>
-                      ) : null}
-                    </button>
-                  </li>
-                )
-              })}
-            </ul>
-          </ResizablePanel>
-
-          <ResizableHandle aria-label="Resize decision queue and workbench" />
-
-          <ResizablePanel id="focus-workbench" defaultSize={62} minSize={40}>
-            {selected ? (
-              <DecisionWorkbench
-                key={selected.id}
-                item={selected}
-                onResolved={advanceAfterResolve}
-              />
-            ) : null}
-          </ResizablePanel>
-        </Resizable>
-      )}
+            <div className="flex min-h-0 flex-1 flex-col">{workbench}</div>
+          </div>
+        )
+      })()}
     </div>
   )
 }
@@ -479,8 +569,15 @@ function DecisionWorkbench({
   async function copyBrief() {
     if (!fullIssue) return
     const brief = buildAgentBrief(fullIssue, tasksQuery.data ?? [])
-    await navigator.clipboard.writeText(brief)
-    toast.success(`Copied agent brief for ${fullIssue.key}`)
+    try {
+      if (!navigator.clipboard?.writeText) {
+        throw new Error("Clipboard is unavailable in this browser context")
+      }
+      await navigator.clipboard.writeText(brief)
+      toast.success(`Copied agent brief for ${fullIssue.key}`)
+    } catch (error) {
+      toast.error("Couldn't copy agent brief", { description: errorMessage(error) })
+    }
   }
 
   return (
@@ -548,7 +645,12 @@ function DecisionWorkbench({
         ) : item.kind === "review" ? (
           <ReviewWorkbench item={item} users={users} onResolved={onResolved} />
         ) : item.kind === "failed" && item.task ? (
-          <FailedWorkbench item={item} task={item.task} onResolved={onResolved} />
+          <FailedWorkbench
+            item={item}
+            task={item.task}
+            issueTasks={tasksQuery.data ?? []}
+            onResolved={onResolved}
+          />
         ) : null}
 
         <section className="flex flex-col gap-2 rounded-lg border bg-card/50 p-4">
@@ -585,7 +687,7 @@ function QuestionWorkbench({
   const client = useQueryClient()
   const [answer, setAnswer] = React.useState("")
   const [busy, setBusy] = React.useState(false)
-  const asker = task.claim?.claimedBy ?? task.createdBy
+  const asker = task.lastActor ?? task.claim?.claimedBy ?? task.createdBy
 
   async function sendAnswer(text: string) {
     const trimmed = text.trim()
@@ -705,9 +807,11 @@ function ApprovalWorkbench({
     }
   }, [approve, busy, item.issue.id, item.issue.key, onResolved, task.id])
 
+  const isAfterG = useAfterGPrefix()
+
   useShortcut("a", () => void doApprove(), {
     description: "Approve selected task",
-    when: () => !rejecting,
+    when: () => !rejecting && !isAfterG(),
   })
 
   async function doReject(event: React.FormEvent) {
@@ -812,6 +916,9 @@ function ReviewWorkbench({
   const [feedback, setFeedback] = React.useState("")
   const [createFollowUp, setCreateFollowUp] = React.useState(true)
   const [busy, setBusy] = React.useState(false)
+  const stateUpdatedRef = React.useRef(false)
+  const commentPostedRef = React.useRef(false)
+  const followUpCreatedRef = React.useRef(false)
   const followUpId = React.useId()
 
   const invalidate = React.useCallback(() => {
@@ -849,10 +956,18 @@ function ReviewWorkbench({
     if (!body || busy) return
     setBusy(true)
     try {
-      await api.comments.create(item.issue.key, { body })
-      await api.issues.update(item.issue.id, { state: "in_progress" })
-      if (createFollowUp) {
-        await api.tasks.create(item.issue.key, { text: `Address review feedback:\n\n${body}` })
+      if (!stateUpdatedRef.current) {
+        await api.issues.update(item.issue.id, { state: "in_progress" })
+        stateUpdatedRef.current = true
+      }
+      if (!commentPostedRef.current) {
+        await api.comments.create(item.issue.key, { body })
+        commentPostedRef.current = true
+      }
+      if (createFollowUp && !followUpCreatedRef.current) {
+        const followUpText = `Address review feedback:\n\n${body}`.slice(0, MAX_TASK_TEXT)
+        await api.tasks.create(item.issue.key, { text: followUpText })
+        followUpCreatedRef.current = true
       }
       toast.success(
         createFollowUp
@@ -972,35 +1087,64 @@ function ReviewWorkbench({
 function FailedWorkbench({
   item,
   task,
+  issueTasks,
   onResolved,
 }: {
   item: PulseAttentionItem
   task: Task
+  issueTasks: Task[]
   onResolved: () => void
 }) {
   const client = useQueryClient()
   const [guidance, setGuidance] = React.useState("")
-  const [busy, setBusy] = React.useState(false)
+  const [busy, setBusy] = React.useState<"retry" | "dismiss" | null>(null)
+
+  const invalidate = React.useCallback(() => {
+    void client.invalidateQueries({ queryKey: keys.pulseAll })
+    void client.invalidateQueries({ queryKey: keys.tasks(item.issue.key) })
+    void client.invalidateQueries({ queryKey: keys.timeline(item.issue.key) })
+    void client.invalidateQueries({ queryKey: keys.issue(item.issue.key) })
+    void client.invalidateQueries({ queryKey: keys.issue(item.issue.id) })
+    void client.invalidateQueries({ queryKey: keys.issuesAll })
+  }, [client, item.issue.id, item.issue.key])
 
   async function retryTask(event: React.FormEvent) {
     event.preventDefault()
     if (busy) return
-    setBusy(true)
+    setBusy("retry")
     try {
-      const text = guidance.trim()
-        ? `${task.text}\n\n---\n**Retry guidance (previous attempt failed: ${task.reason ?? "unknown"}):**\n${guidance.trim()}`
-        : task.text
-      await api.tasks.create(item.issue.key, { text, needs: task.needs })
+      const text = buildRetryText(task.text, task.reason, guidance)
+      const canceledIds = new Set(
+        issueTasks.filter((t) => t.state === "canceled").map((t) => t.id)
+      )
+      const validNeeds = task.needs.filter((id) => !canceledIds.has(id))
+      const created = await api.tasks.create(item.issue.key, { text, needs: validNeeds })
+      await api.tasks.cancel(task.id, {
+        reason: `Re-queued as task #${created.task.id}`,
+      })
       toast.success(`Re-queued fresh task on ${item.issue.key}`)
-      void client.invalidateQueries({ queryKey: keys.pulseAll })
-      void client.invalidateQueries({ queryKey: keys.tasks(item.issue.key) })
-      void client.invalidateQueries({ queryKey: keys.timeline(item.issue.key) })
-      void client.invalidateQueries({ queryKey: keys.issuesAll })
+      invalidate()
       onResolved()
     } catch (error) {
       toast.error("Couldn't re-queue task", { description: errorMessage(error) })
     } finally {
-      setBusy(false)
+      setBusy(null)
+    }
+  }
+
+  async function dismissTask() {
+    if (busy) return
+    setBusy("dismiss")
+    try {
+      const reason = (guidance.trim() || "Dismissed failed task").slice(0, 1000)
+      await api.tasks.cancel(task.id, { reason })
+      toast.success(`Dismissed failed task on ${item.issue.key}`)
+      invalidate()
+      onResolved()
+    } catch (error) {
+      toast.error("Couldn't dismiss task", { description: errorMessage(error) })
+    } finally {
+      setBusy(null)
     }
   }
 
@@ -1020,18 +1164,29 @@ function FailedWorkbench({
       </div>
       <form onSubmit={retryTask} className="flex flex-col gap-2">
         <Label htmlFor="retry-guidance" className="text-xs">
-          Optional guidance for the next agent
+          Optional guidance for the next agent (or dismissal reason)
         </Label>
         <Textarea
           id="retry-guidance"
           value={guidance}
+          maxLength={MAX_TASK_TEXT}
           onChange={(e) => setGuidance(e.target.value)}
           placeholder="Add a hint, workaround, or clarified requirement…"
           className="min-h-14 bg-background text-xs"
         />
-        <div className="flex justify-end">
-          <Button type="submit" size="sm" disabled={busy}>
-            {busy ? <Spinner className="size-3.5" /> : <ArrowClockwiseIcon />}
+        <div className="flex flex-wrap justify-end gap-2">
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            disabled={busy !== null}
+            onClick={() => void dismissTask()}
+          >
+            {busy === "dismiss" ? <Spinner className="size-3.5" /> : <XIcon />}
+            Dismiss
+          </Button>
+          <Button type="submit" size="sm" disabled={busy !== null}>
+            {busy === "retry" ? <Spinner className="size-3.5" /> : <ArrowClockwiseIcon />}
             Re-queue as fresh task
           </Button>
         </div>
@@ -1042,8 +1197,8 @@ function FailedWorkbench({
 
 function FocusSkeleton() {
   return (
-    <div className="flex flex-1 gap-4 p-5" aria-busy aria-label="Loading focus cockpit">
-      <div className="w-80 space-y-3">
+    <div className="flex flex-1 flex-col gap-4 p-5 md:flex-row" aria-busy aria-label="Loading focus cockpit">
+      <div className="w-full space-y-3 md:w-80">
         <Skeleton className="h-20 w-full rounded-lg" />
         <Skeleton className="h-20 w-full rounded-lg" />
         <Skeleton className="h-20 w-full rounded-lg" />

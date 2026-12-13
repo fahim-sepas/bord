@@ -51,7 +51,7 @@ function BlockedCallout({ task, runner }: { task: Task; runner: TaskRunner }) {
   const [answer, setAnswer] = React.useState("")
   const answerId = React.useId()
   const busy = runner.busyId === task.id
-  const asker = task.claim?.claimedBy ?? task.createdBy
+  const asker = task.lastActor ?? task.claim?.claimedBy ?? task.createdBy
   const canReply = answer.trim().length > 0 && !busy
 
   async function submit(event: React.FormEvent) {

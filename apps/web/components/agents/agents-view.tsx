@@ -39,6 +39,7 @@ import {
 } from "@/components/ui/select"
 import { Skeleton } from "@/components/ui/skeleton"
 import { toast } from "@/components/ui/toast"
+import { errorMessage } from "@/lib/api"
 import { timeAgo } from "@/lib/format"
 import { useProjects, usePulse } from "@/lib/queries"
 
@@ -117,12 +118,19 @@ export function AgentsView() {
               />
               <TelemetryCard
                 label="Waiting on humans"
-                value={summary.blockedQuestions + summary.awaitingApproval + summary.readyReview}
-                detail={`${summary.blockedQuestions} questions · ${summary.awaitingApproval} approvals · ${summary.readyReview} reviews`}
+                value={
+                  summary.blockedQuestions +
+                  summary.awaitingApproval +
+                  summary.readyReview +
+                  summary.failedTasks
+                }
+                detail={`${summary.blockedQuestions} questions · ${summary.awaitingApproval} approvals · ${summary.readyReview} reviews · ${summary.failedTasks} failed`}
                 tone={
-                  summary.blockedQuestions + summary.awaitingApproval > 0
-                    ? "text-amber-600 dark:text-amber-400"
-                    : undefined
+                  summary.failedTasks > 0
+                    ? "text-destructive"
+                    : summary.blockedQuestions + summary.awaitingApproval > 0
+                      ? "text-amber-600 dark:text-amber-400"
+                      : undefined
                 }
               />
               <TelemetryCard
@@ -242,9 +250,19 @@ export function AgentsView() {
                         size="xs"
                         onClick={() => {
                           const prompt = `Claim and complete bord task \`${task.id}\` on issue \`${issue.key}\` (${issue.title}):\n\n${task.text}\n\nUse claim_task, renew_task if needed, block_task_with_question if ambiguous, and complete_task with proof.`
-                          void navigator.clipboard
-                            .writeText(prompt)
-                            .then(() => toast.success(`Copied prompt for task ${task.id}`))
+                          void (async () => {
+                            try {
+                              if (!navigator.clipboard?.writeText) {
+                                throw new Error("Clipboard is unavailable in this browser context")
+                              }
+                              await navigator.clipboard.writeText(prompt)
+                              toast.success(`Copied prompt for task ${task.id}`)
+                            } catch (error) {
+                              toast.error("Couldn't copy task prompt", {
+                                description: errorMessage(error),
+                              })
+                            }
+                          })()
                         }}
                       >
                         <CopyIcon />

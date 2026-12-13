@@ -67,7 +67,7 @@ beforeAll(async () => {
 })
 
 afterAll(async () => {
-  await api?.db.delete(projects).where(inArray(projects.key, ["PLS"]))
+  await api?.db.delete(projects).where(inArray(projects.key, ["PLS", "PLSA", "PLSC", "PLSF"]))
   await api?.db.delete(users).where(inArray(users.username, ["pulseadmin", "pulseperson"]))
   await api?.stop()
 })
@@ -122,5 +122,169 @@ describe("GET /api/v1/pulse", () => {
 
     expect(pulse.attention.some((i) => i.id === `approval:${gated.id}`)).toBe(true)
     expect(pulse.attention.some((i) => i.id === `review:${reviewIssue.id}`)).toBe(true)
+  })
+
+  it("attributes human-created tasks worked by an agent via lastActor and tracks real updatedAt", async () => {
+    await api.as(admin).projects.create({
+      key: "PLSA",
+      name: "Pulse attribution",
+    })
+    const issue = await api.as(person).issues.create({
+      project: "PLSA",
+      title: "Agent attribution",
+      state: "todo",
+    })
+
+    const tComplete = (await api.as(person).tasks.create(issue.id, { text: "Complete me" })).task
+    const tBlock = (await api.as(person).tasks.create(issue.id, { text: "Block me" })).task
+    const tFail = (await api.as(person).tasks.create(issue.id, { text: "Fail me" })).task
+
+    // Ensure task transition timestamps are strictly later than creation timestamps
+    await new Promise((resolve) => setTimeout(resolve, 25))
+
+    const c1 = await api.asAgent(claude).tasks.claim(tComplete.id, {})
+    await api.asAgent(claude).tasks.complete(tComplete.id, {
+      epoch: c1.epoch,
+      token: c1.token,
+      result: "All tests pass",
+    })
+
+    const c2 = await api.asAgent(claude).tasks.claim(tBlock.id, {})
+    await api.asAgent(claude).tasks.block(tBlock.id, {
+      epoch: c2.epoch,
+      token: c2.token,
+      question: "Use Redis or Postgres?",
+    })
+
+    const c3 = await api.asAgent(claude).tasks.claim(tFail.id, {})
+    await api.asAgent(claude).tasks.fail(tFail.id, {
+      epoch: c3.epoch,
+      token: c3.token,
+      reason: "Missing staging credentials",
+    })
+
+    const listed = await api.as(person).tasks.list(issue.id)
+    for (const id of [tComplete.id, tBlock.id, tFail.id]) {
+      const found = listed.items.find((t) => t.id === id)
+      expect(found).toBeDefined()
+      expect(found!.createdBy).toMatchObject({ kind: "user", username: "pulseperson" })
+      expect(found!.lastActor).toMatchObject({ kind: "agent", agentName: "claude" })
+      expect(Date.parse(found!.updatedAt)).toBeGreaterThan(Date.parse(found!.createdAt))
+    }
+
+    const pulse = await api.as(person).pulse.get({ project: "PLSA" })
+    const agent = pulse.agents.find(
+      (a) => a.actor.kind === "agent" && a.actor.agentName === "claude"
+    )
+    expect(agent).toBeDefined()
+    expect(agent!.completedCount).toBe(1)
+    expect(agent!.blockedCount).toBe(1)
+    expect(agent!.failedCount).toBe(1)
+
+    const qItem = pulse.attention.find((i) => i.id === `question:${tBlock.id}`)
+    const fItem = pulse.attention.find((i) => i.id === `failed:${tFail.id}`)
+    expect(qItem?.task?.lastActor).toMatchObject({ kind: "agent", agentName: "claude" })
+    expect(fItem?.task?.lastActor).toMatchObject({ kind: "agent", agentName: "claude" })
+  })
+
+  it("excludes closed (done/canceled) issues from open pulse summary counts", async () => {
+    await api.as(admin).projects.create({
+      key: "PLSC",
+      name: "Pulse closed issues",
+      requireAgentTaskApproval: true,
+    })
+
+    const doneIssue = await api.as(person).issues.create({
+      project: "PLSC",
+      title: "Closed done issue",
+      state: "todo",
+    })
+    const canceledIssue = await api.as(person).issues.create({
+      project: "PLSC",
+      title: "Closed canceled issue",
+      state: "todo",
+    })
+
+    // Populate tasks in every state across both issues before closing them
+    const readyT = (await api.as(person).tasks.create(doneIssue.id, { text: "Ready task" })).task
+    await api.as(person).tasks.create(doneIssue.id, { text: "Waiting task", needs: [readyT.id] })
+
+    const claimedT = (await api.as(person).tasks.create(doneIssue.id, { text: "Claimed task" })).task
+    await api.asAgent(claude).tasks.claim(claimedT.id, {})
+
+    const completedT = (await api.as(person).tasks.create(doneIssue.id, { text: "Completed task" })).task
+    const compClaim = await api.asAgent(claude).tasks.claim(completedT.id, {})
+    await api.asAgent(claude).tasks.complete(completedT.id, {
+      epoch: compClaim.epoch,
+      token: compClaim.token,
+      result: "Done",
+    })
+
+    const blockedT = (await api.as(person).tasks.create(canceledIssue.id, { text: "Blocked task" })).task
+    const blkClaim = await api.asAgent(claude).tasks.claim(blockedT.id, {})
+    await api.asAgent(claude).tasks.block(blockedT.id, {
+      epoch: blkClaim.epoch,
+      token: blkClaim.token,
+      question: "Still needed?",
+    })
+
+    await api.asAgent(claude).tasks.create(canceledIssue.id, { text: "Gated task" })
+
+    const failedT = (await api.as(person).tasks.create(canceledIssue.id, { text: "Failed task" })).task
+    const failClaim = await api.asAgent(claude).tasks.claim(failedT.id, {})
+    await api.asAgent(claude).tasks.fail(failedT.id, {
+      epoch: failClaim.epoch,
+      token: failClaim.token,
+      reason: "Boom",
+    })
+
+    // Close both issues
+    await api.as(person).issues.update(doneIssue.id, { state: "done" })
+    await api.as(person).issues.update(canceledIssue.id, { state: "canceled" })
+
+    const pulse = await api.as(person).pulse.get({ project: "PLSC" })
+    expect(pulse.summary.activeLeases).toBe(0)
+    expect(pulse.summary.blockedQuestions).toBe(0)
+    expect(pulse.summary.awaitingApproval).toBe(0)
+    expect(pulse.summary.failedTasks).toBe(0)
+    expect(pulse.summary.readyTasks).toBe(0)
+    expect(pulse.summary.waitingTasks).toBe(0)
+    expect(pulse.summary.readyReview).toBe(0)
+    expect(pulse.summary.completedTasks).toBe(1)
+    expect(pulse.attention).toEqual([])
+    expect(pulse.readyQueue).toEqual([])
+  })
+
+  it("removes failed tasks from pulse attention once dismissed/canceled", async () => {
+    await api.as(admin).projects.create({
+      key: "PLSF",
+      name: "Pulse failed dismiss",
+    })
+    const issue = await api.as(person).issues.create({
+      project: "PLSF",
+      title: "Recoverable failure",
+      state: "todo",
+    })
+
+    const failed = (await api.as(person).tasks.create(issue.id, { text: "Run flaky step" })).task
+    const claim = await api.asAgent(claude).tasks.claim(failed.id, {})
+    await api.asAgent(claude).tasks.fail(failed.id, {
+      epoch: claim.epoch,
+      token: claim.token,
+      reason: "Timeout contacting service",
+    })
+
+    const before = await api.as(person).pulse.get({ project: "PLSF" })
+    expect(before.summary.failedTasks).toBe(1)
+    expect(before.attention.some((i) => i.id === `failed:${failed.id}`)).toBe(true)
+
+    const canceled = await api.as(person).tasks.cancel(failed.id, {
+      reason: "Dismissed in Focus Mode",
+    })
+    expect(canceled.state).toBe("canceled")
+
+    const after = await api.as(person).pulse.get({ project: "PLSF" })
+    expect(after.summary.failedTasks).toBe(0)
+    expect(after.attention.some((i) => i.id === `failed:${failed.id}`)).toBe(false)
   })
 })
