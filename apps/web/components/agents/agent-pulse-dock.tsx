@@ -21,6 +21,7 @@ function firstLine(text: string) {
 }
 
 export function AgentPulseDock() {
+  const [open, setOpen] = React.useState(false)
   const pulse = usePulse()
   const data = pulse.data
   const summary = data?.summary
@@ -41,7 +42,7 @@ export function AgentPulseDock() {
           : "Fleet idle"
 
   return (
-    <Popover>
+    <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger
         render={
           <Button
@@ -116,6 +117,7 @@ export function AgentPulseDock() {
                   <li key={task.id}>
                     <Link
                       href={`/issues/${issue.key}`}
+                      onClick={() => setOpen(false)}
                       className="flex flex-col gap-1 rounded-lg border bg-muted/30 p-2 transition-colors hover:bg-muted/60"
                     >
                       <div className="flex items-center gap-1.5">
@@ -167,11 +169,19 @@ export function AgentPulseDock() {
           ) : null}
 
           <div className="flex items-center justify-between gap-2 border-t pt-2">
-            <Button size="xs" render={<Link href="/focus" />} className="flex-1">
+            <Button
+              size="xs"
+              render={<Link href="/focus" onClick={() => setOpen(false)} />}
+              className="flex-1"
+            >
               <CrosshairIcon />
               Focus Mode{attentionCount > 0 ? ` (${attentionCount})` : ""}
             </Button>
-            <Button variant="ghost" size="xs" render={<Link href="/agents" />}>
+            <Button
+              variant="ghost"
+              size="xs"
+              render={<Link href="/agents" onClick={() => setOpen(false)} />}
+            >
               Fleet
               <ArrowRightIcon />
             </Button>

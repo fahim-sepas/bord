@@ -25,7 +25,12 @@ type PendingConfirm = {
  */
 export function AgentBridge() {
   const [pending, setPending] = React.useState<PendingConfirm | null>(null)
-  const pendingRef = React.useRef<PendingConfirm | null>(null)
+  // FIFO: concurrent askHuman calls wait their turn instead of overwriting each other.
+  const queueRef = React.useRef<PendingConfirm[]>([])
+
+  const present = React.useCallback(() => {
+    setPending(queueRef.current[0] ?? null)
+  }, [])
 
   React.useEffect(() => {
     const askHuman = (message: string, signal?: AbortSignal) =>
@@ -35,16 +40,16 @@ export function AgentBridge() {
           return
         }
         const entry: PendingConfirm = { message, resolve }
-        pendingRef.current = entry
-        setPending(entry)
+        queueRef.current.push(entry)
+        present()
         signal?.addEventListener(
           "abort",
           () => {
-            if (pendingRef.current === entry) {
-              pendingRef.current = null
-              setPending(null)
-              resolve(false)
-            }
+            const index = queueRef.current.indexOf(entry)
+            if (index === -1) return
+            queueRef.current.splice(index, 1)
+            present()
+            resolve(false)
           },
           { once: true }
         )
@@ -57,17 +62,15 @@ export function AgentBridge() {
     const unregister = registerTools(agent, { allow: () => true })
     return () => {
       unregister()
-      if (pendingRef.current) {
-        pendingRef.current.resolve(false)
-        pendingRef.current = null
-      }
+      const queued = queueRef.current
+      queueRef.current = []
+      for (const entry of queued) entry.resolve(false)
     }
-  }, [])
+  }, [present])
 
   const finish = (approved: boolean) => {
-    const current = pendingRef.current
-    pendingRef.current = null
-    setPending(null)
+    const [current] = queueRef.current.splice(0, 1)
+    present()
     current?.resolve(approved)
   }
 
@@ -75,7 +78,7 @@ export function AgentBridge() {
     <AlertDialog
       open={pending !== null}
       onOpenChange={(open) => {
-        if (!open && pendingRef.current) finish(false)
+        if (!open && queueRef.current.length > 0) finish(false)
       }}
     >
       <AlertDialogContent>

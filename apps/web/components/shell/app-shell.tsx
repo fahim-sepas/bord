@@ -121,13 +121,29 @@ function Shell({ children }: { children: React.ReactNode }) {
   // "g" then a letter jumps, Linear-style; shortcuts have no sequences, so time the prefix.
   const goPressedAt = React.useRef(0)
   const afterG = () => Date.now() - goPressedAt.current < 1200
-  useShortcut("g", () => void (goPressedAt.current = Date.now()), { description: "Go to…" })
-  useShortcut("i", () => router.push("/inbox"), { description: "Go to inbox", when: afterG })
-  useShortcut("f", () => router.push("/focus"), { description: "Go to Focus Mode", when: afterG })
-  useShortcut("g", () => router.push("/agents"), { description: "Go to Agent Fleet", when: afterG })
-  useShortcut("m", () => router.push("/my-issues"), { description: "Go to my issues", when: afterG })
-  useShortcut("a", () => router.push("/"), { description: "Go to all issues", when: afterG })
-  useShortcut("t", () => router.push("/activity"), { description: "Go to activity", when: afterG })
+  // Registered once: a second registration of the same key would make "g g" ambiguous.
+  useShortcut(
+    "g",
+    () => {
+      if (afterG()) {
+        goPressedAt.current = 0
+        router.push("/agents")
+      } else {
+        goPressedAt.current = Date.now()
+      }
+    },
+    { description: "Go to…" }
+  )
+  // Each jump resets the prefix so a fast second key can't trigger another "g" route.
+  const goTo = (href: string) => () => {
+    goPressedAt.current = 0
+    router.push(href)
+  }
+  useShortcut("i", goTo("/inbox"), { description: "Go to inbox", when: afterG })
+  useShortcut("f", goTo("/focus"), { description: "Go to Focus Mode", when: afterG })
+  useShortcut("m", goTo("/my-issues"), { description: "Go to my issues", when: afterG })
+  useShortcut("a", goTo("/"), { description: "Go to all issues", when: afterG })
+  useShortcut("t", goTo("/activity"), { description: "Go to activity", when: afterG })
   useShortcut("shift+/", () => setShortcutsOpen((o) => !o), {
     description: "Keyboard shortcuts",
   })
