@@ -80,6 +80,12 @@ export async function listRelations(db: Db, actor: Actor, ref: string): Promise<
   return toRelations(db, actor, issue.id, rows)
 }
 
+function isUniqueViolation(error: unknown): boolean {
+  if (typeof error !== "object" || error === null) return false
+  const code = (error as { code?: unknown }).code ?? (error as { cause?: { code?: unknown } }).cause?.code
+  return code === "23505"
+}
+
 /**
  * Relates the issue to another. `blocked_by` is stored as the other issue
  * `blocks` this one; `relates_to` is symmetric, so either direction counts as
@@ -91,43 +97,52 @@ export async function addRelation(
   ref: string,
   input: ParsedBody<"addRelation">
 ): Promise<IssueRelation> {
-  const { issue } = await findIssue(db, actor, ref)
-  const { issue: other } = await findIssue(db, actor, input.issue)
+  const { issue, key } = await findIssue(db, actor, ref)
+  const { issue: other, key: otherKey } = await findIssue(db, actor, input.issue)
+  if (issue.archivedAt) throw new ApiError("conflict", `${key} is archived: restore it before adding relations`)
+  if (other.archivedAt) throw new ApiError("conflict", `${otherKey} is archived: restore it before adding relations`)
   if (other.id === issue.id) throw badRequest("an issue can't be related to itself")
 
   const type: RelationType = input.type === "blocked_by" ? "blocks" : input.type
   const [fromIssueId, toIssueId] = input.type === "blocked_by" ? [other.id, issue.id] : [issue.id, other.id]
 
-  const row = await db.transaction(async (tx) => {
-    const pairs = [and(eq(issueRelations.fromIssueId, fromIssueId), eq(issueRelations.toIssueId, toIssueId))]
-    // relates_to either way round, or a blocks cycle of two, is already said.
-    if (type === "relates_to" || type === "blocks") {
-      pairs.push(and(eq(issueRelations.fromIssueId, toIssueId), eq(issueRelations.toIssueId, fromIssueId)))
-    }
-    const existing = await tx
-      .select()
-      .from(issueRelations)
-      .where(and(eq(issueRelations.type, type), or(...pairs)))
-    if (existing.length) {
-      const e = existing[0]!
-      const why = e.fromIssueId === fromIssueId || type === "relates_to" ? "already exists" : "would make a cycle (the other issue already blocks this one)"
-      throw new ApiError("conflict", `that ${type} relation ${why}`)
-    }
-    const who = actorColumns(actor)
-    const [inserted] = await tx
-      .insert(issueRelations)
-      .values({ type, fromIssueId, toIssueId, createdByUserId: who.userId, createdByAgentName: who.agentName })
-      .returning()
-    await relationEvents(tx, actor, inserted!, { added: true })
-    return inserted!
-  })
+  let row: IssueRelationRow
+  try {
+    row = await db.transaction(async (tx) => {
+      const pairs = [and(eq(issueRelations.fromIssueId, fromIssueId), eq(issueRelations.toIssueId, toIssueId))]
+      // relates_to either way round, or a blocks cycle of two, is already said.
+      if (type === "relates_to" || type === "blocks") {
+        pairs.push(and(eq(issueRelations.fromIssueId, toIssueId), eq(issueRelations.toIssueId, fromIssueId)))
+      }
+      const existing = await tx
+        .select()
+        .from(issueRelations)
+        .where(and(eq(issueRelations.type, type), or(...pairs)))
+      if (existing.length) {
+        const e = existing[0]!
+        const why = e.fromIssueId === fromIssueId || type === "relates_to" ? "already exists" : "would make a cycle (the other issue already blocks this one)"
+        throw new ApiError("conflict", `that ${type} relation ${why}`)
+      }
+      const who = actorColumns(actor)
+      const [inserted] = await tx
+        .insert(issueRelations)
+        .values({ type, fromIssueId, toIssueId, createdByUserId: who.userId, createdByAgentName: who.agentName })
+        .returning()
+      await relationEvents(tx, actor, inserted!, { added: true })
+      return inserted!
+    })
+  } catch (error) {
+    if (isUniqueViolation(error)) throw new ApiError("conflict", `that ${type} relation already exists`)
+    throw error
+  }
   const [out] = await toRelations(db, actor, issue.id, [row])
   return out!
 }
 
 /** Removes a relation of the issue (by the relation's id). */
 export async function removeRelation(db: Db, actor: Actor, ref: string, relationId: string) {
-  const { issue } = await findIssue(db, actor, ref)
+  const { issue, key } = await findIssue(db, actor, ref)
+  if (issue.archivedAt) throw new ApiError("conflict", `${key} is archived: restore it before removing relations`)
   await db.transaction(async (tx) => {
     const [row] = await tx
       .delete(issueRelations)

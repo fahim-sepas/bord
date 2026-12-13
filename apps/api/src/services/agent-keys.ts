@@ -41,31 +41,44 @@ export async function listAgentKeys(db: Db, actor: Actor, query: ParsedQuery<"li
 export async function createAgentKey(db: Db, actor: Actor, body: ParsedBody<"createAgentKey">): Promise<CreatedAgentKey> {
   const me = actorUser(actor)
   const ownerUserId = body.ownerUserId ?? me.id
-  if (ownerUserId !== me.id) {
-    if (!isAdmin(actor)) throw forbidden("only admins create keys for someone else")
-    const [owner] = await db.select({ id: users.id }).from(users).where(eq(users.id, ownerUserId))
-    if (!owner) throw badRequest(`owner ${ownerUserId} is not a user`)
+  if (ownerUserId !== me.id && !isAdmin(actor)) {
+    throw forbidden("only admins create keys for someone else")
   }
-  if (body.projectId) {
-    const [project] = await db.select({ id: projects.id }).from(projects).where(eq(projects.id, body.projectId))
-    if (!project) throw badRequest(`project ${body.projectId} doesn't exist`)
-  }
-  // Board compares profile names case-insensitively: two live keys of one
-  // owner with the same name would be the same agent on board.
-  const [clash] = await db
-    .select({ id: agentKeys.id })
-    .from(agentKeys)
-    .where(
-      and(
-        eq(agentKeys.ownerUserId, ownerUserId),
-        sql`lower(${agentKeys.name}) = ${body.name.toLowerCase()}`,
-        isNull(agentKeys.revokedAt)
-      )
-    )
-  if (clash) throw new ApiError("conflict", `a live key named ${body.name} exists for this owner: revoke it first`)
 
   const { key, prefix, hashedKey } = generateAgentKey()
   return db.transaction(async (tx) => {
+    // Lock the owner row so concurrent creates for the same owner serialize their name check.
+    const [owner] = await tx
+      .select({ id: users.id, deactivatedAt: users.deactivatedAt })
+      .from(users)
+      .where(eq(users.id, ownerUserId))
+      .for("update")
+    if (!owner) throw badRequest(`owner ${ownerUserId} is not a user`)
+    if (owner.deactivatedAt) throw badRequest(`owner ${ownerUserId} is deactivated`)
+
+    if (body.projectId) {
+      const [project] = await tx
+        .select({ id: projects.id, key: projects.key, archivedAt: projects.archivedAt })
+        .from(projects)
+        .where(eq(projects.id, body.projectId))
+      if (!project) throw badRequest(`project ${body.projectId} doesn't exist`)
+      if (project.archivedAt) throw new ApiError("conflict", `project ${project.key} is archived`)
+    }
+
+    // Board compares profile names case-insensitively: two live keys of one
+    // owner with the same name would be the same agent on board.
+    const [clash] = await tx
+      .select({ id: agentKeys.id })
+      .from(agentKeys)
+      .where(
+        and(
+          eq(agentKeys.ownerUserId, ownerUserId),
+          sql`lower(${agentKeys.name}) = ${body.name.toLowerCase()}`,
+          isNull(agentKeys.revokedAt)
+        )
+      )
+    if (clash) throw new ApiError("conflict", `a live key named ${body.name} exists for this owner: revoke it first`)
+
     const [row] = await tx
       .insert(agentKeys)
       .values({ name: body.name, ownerUserId, projectId: body.projectId, prefix, hashedKey })
@@ -74,6 +87,7 @@ export async function createAgentKey(db: Db, actor: Actor, body: ParsedBody<"cre
       type: "agent_key.changed",
       actor,
       projectId: row!.projectId,
+      userId: row!.ownerUserId,
       data: { agentKeyId: row!.id },
     })
     return { ...toAgentKey(row!), key }
@@ -93,7 +107,13 @@ export async function revokeAgentKey(db: Db, actor: Actor, id: string): Promise<
       .set({ revokedAt: new Date() })
       .where(eq(agentKeys.id, id))
       .returning()
-    await recordEvent(tx, { type: "agent_key.changed", actor, projectId: row.projectId, data: { agentKeyId: id } })
+    await recordEvent(tx, {
+      type: "agent_key.changed",
+      actor,
+      projectId: row.projectId,
+      userId: row.ownerUserId,
+      data: { agentKeyId: id },
+    })
     return toAgentKey(revoked!)
   })
 }

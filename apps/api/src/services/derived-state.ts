@@ -23,9 +23,10 @@
 import { type BordEventData, type BordEventType, issueKey, TASK_APPROVAL_KIND } from "@bord/contracts"
 import { type Db, eventLog, issues, projects, type Tx } from "@bord/db"
 import type { MessageView } from "@vercel/board"
-import { eq } from "drizzle-orm"
+import { eq, sql } from "drizzle-orm"
 import type { Actor } from "../auth/types.ts"
 import { actorColumns } from "./actors.ts"
+import { EVENTS_CHANNEL } from "./events.ts"
 import { effectiveState, issueTaskMessages, type SystemBoard } from "./tasks.ts"
 
 export type DerivedTrigger = {
@@ -75,6 +76,7 @@ export async function recordEvent(
       data: event.data ?? {},
     })
     .returning({ id: eventLog.id })
+  await db.execute(sql`select pg_notify(${EVENTS_CHANNEL}, '')`)
   return row!.id
 }
 

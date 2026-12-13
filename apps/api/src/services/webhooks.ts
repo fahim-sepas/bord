@@ -9,6 +9,7 @@ import { asc, eq } from "drizzle-orm"
 import type { Actor } from "../auth/types.ts"
 import { badRequest, notFound } from "../http/errors.ts"
 import { recordEvent } from "./derived-state.ts"
+import { checkWebhookUrl } from "./webhook-url.ts"
 
 export function toWebhook(row: WebhookRow): Webhook {
   return {
@@ -48,7 +49,13 @@ export async function getWebhook(db: Db, id: string) {
   return toWebhook(await find(db, id))
 }
 
+function assertSafeWebhookUrl(url: string) {
+  const check = checkWebhookUrl(url)
+  if (!check.ok) throw badRequest(check.reason)
+}
+
 export async function createWebhook(db: Db, actor: Actor, body: ParsedBody<"createWebhook">): Promise<CreatedWebhook> {
+  assertSafeWebhookUrl(body.url)
   await checkProject(db, body.projectId)
   const secret = body.secret ?? generateWebhookSecret()
   return db.transaction(async (tx) => {
@@ -63,6 +70,7 @@ export async function createWebhook(db: Db, actor: Actor, body: ParsedBody<"crea
 
 export async function updateWebhook(db: Db, actor: Actor, id: string, body: ParsedBody<"updateWebhook">) {
   await find(db, id)
+  if (body.url !== undefined) assertSafeWebhookUrl(body.url)
   await checkProject(db, body.projectId)
   return db.transaction(async (tx) => {
     const [row] = await tx

@@ -5,7 +5,7 @@ import { inArray } from "drizzle-orm"
 import type { Actor } from "../auth/types.ts"
 import type { BoardActorClient } from "../board/gateway.ts"
 import type { BoardService } from "../board/index.ts"
-import { badRequest } from "../http/errors.ts"
+import { ApiError, badRequest } from "../http/errors.ts"
 import { actorRefOf, resolveBoardActors } from "./actors.ts"
 import { appendEvent } from "./events.ts"
 import { EVENT_LABEL, findIssue } from "./issues.ts"
@@ -118,7 +118,8 @@ export async function createComment(
   ref: string,
   input: ParsedBody<"createComment">
 ): Promise<Comment> {
-  const { issue } = await findIssue(deps.db, actor, ref)
+  const { issue, key } = await findIssue(deps.db, actor, ref)
+  if (issue.archivedAt) throw new ApiError("conflict", `${key} is archived: restore it before commenting`)
   if (!issue.boardThreadId) throw badRequest("this issue has no board thread")
   const mentions = await resolveMentions(deps.db, input.body)
   const message = await deps.board.gateway.as(actor).reply(issue.boardThreadId, { text: input.body })

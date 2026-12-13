@@ -217,10 +217,7 @@ export async function createIssue(
   if (actor.kind === "agent" && (input.state === "done" || input.state === "canceled")) {
     throw forbidden("agents can't create issues in done or canceled")
   }
-  if (input.assigneeUserId) {
-    const [assignee] = await deps.db.select({ id: users.id }).from(users).where(eq(users.id, input.assigneeUserId))
-    if (!assignee) throw badRequest(`assignee ${input.assigneeUserId} is not a user`)
-  }
+  if (input.assigneeUserId) await assertHuman(deps.db, input.assigneeUserId)
   const who = actorColumns(actor)
 
   const id = await deps.db.transaction(async (tx) => {
@@ -357,9 +354,16 @@ export async function moveIssue(
     await deps.db.transaction(async (tx) => {
       // One move (or create) at a time per project: each reads the ranks the last one wrote.
       await tx.select({ id: projects.id }).from(projects).where(eq(projects.id, found.issue.projectId)).for("update")
+      const [current] = await tx
+        .select({ id: issues.id, archivedAt: issues.archivedAt })
+        .from(issues)
+        .where(eq(issues.id, found.issue.id))
+      if (!current) throw notFound(`issue ${ref}`)
+      if (current.archivedAt) throw new ApiError("conflict", `${found.key} is archived: restore it before moving it`)
       const rankOf = async (id: string) => {
         const [row] = await tx.select({ rank: issues.rank }).from(issues).where(eq(issues.id, id))
-        return row!.rank
+        if (!row) throw new ApiError("conflict", "neighbour issue was deleted while moving: try again")
+        return row.rank
       }
       const others = and(eq(issues.projectId, found.issue.projectId), ne(issues.id, found.issue.id))
       // Compared under the column's COLLATE "C": the same order as JS `<`, which generateKeyBetween uses.
@@ -461,8 +465,12 @@ export async function deleteIssue(deps: { db: Db; board: BoardService }, actor: 
 }
 
 async function assertHuman(db: Db | Tx, userId: string) {
-  const [user] = await db.select({ id: users.id }).from(users).where(eq(users.id, userId))
+  const [user] = await db
+    .select({ id: users.id, deactivatedAt: users.deactivatedAt })
+    .from(users)
+    .where(eq(users.id, userId))
   if (!user) throw badRequest(`assignee ${userId} is not a person: issues are assigned to people, never agents`)
+  if (user.deactivatedAt) throw badRequest(`assignee ${userId} is deactivated`)
 }
 
 /**

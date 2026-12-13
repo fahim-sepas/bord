@@ -18,6 +18,7 @@ const actorUsers = alias(users, "actor_users")
 export async function listInbox(db: Db, actor: Actor, query: ParsedQuery<"listInbox">) {
   const userId = actorUser(actor).id
   const where: SQL[] = [eq(inboxItems.userId, userId)]
+  if (actor.kind === "agent" && actor.projectScope) where.push(eq(issues.projectId, actor.projectScope))
   if (query.unread) where.push(isNull(inboxItems.readAt))
   const limit = query.limit ?? 50
   const offset = decodeCursor(query.cursor)
@@ -49,6 +50,14 @@ export async function listInbox(db: Db, actor: Actor, query: ParsedQuery<"listIn
 export async function markInboxRead(db: Db, actor: Actor, body: ParsedBody<"markInboxRead">) {
   const userId = actorUser(actor).id
   const where: SQL[] = [eq(inboxItems.userId, userId)]
+  if (actor.kind === "agent" && actor.projectScope) {
+    where.push(
+      inArray(
+        inboxItems.issueId,
+        db.select({ id: issues.id }).from(issues).where(eq(issues.projectId, actor.projectScope))
+      )
+    )
+  }
   if (body.ids) {
     if (body.ids.length === 0) return { updated: 0 }
     where.push(inArray(inboxItems.id, body.ids))

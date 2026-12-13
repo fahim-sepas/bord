@@ -1,6 +1,6 @@
 import { agentKeys, type Db, projects, users } from "@bord/db"
 import { and, eq, inArray, isNull, or } from "drizzle-orm"
-import { type Actor, actorUser } from "../auth/types.ts"
+import { type Actor, actorUser, isAdmin } from "../auth/types.ts"
 import type { Handlers } from "../http/router.ts"
 import { badRequest } from "../http/errors.ts"
 import { eventStream, type EventFilter, headCursor } from "../services/events.ts"
@@ -52,6 +52,7 @@ export const eventHandlers = {
       issueId,
       types: query.type?.length ? query.type : null,
       userId: actor.kind === "user" ? actor.user.id : null,
+      isAdmin: isAdmin(actor),
     }
 
     const resume = query.after ?? c.req.header("last-event-id")
