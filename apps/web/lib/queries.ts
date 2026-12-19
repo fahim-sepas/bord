@@ -650,14 +650,8 @@ export type ActivityLive = "connecting" | "live" | "offline"
 
 const NO_IDS: ReadonlySet<string> = new Set()
 
-/**
- * The activity feed: the latest entries, then whatever happens next. Board's
- * own SSE feed (`/api/board/events`, which also sees writes made on board
- * directly) is the wake-up; each wake reads what came after the last cursor
- * from `/api/v1/activity` and puts it on top. `enabled: false` holds off
- * (e.g. until the project in the URL is known).
- */
-export function useActivity(filter: ActivityFilter, channel: string | null, enabled = true) {
+/** The shared SSE stream wakes the feed. Only its own durable cursor advances it. */
+export function useActivity(filter: ActivityFilter, enabled = true) {
   const client = useQueryClient()
   const query = useQuery({
     queryKey: keys.activity(filter),
@@ -671,7 +665,6 @@ export function useActivity(filter: ActivityFilter, channel: string | null, enab
     staleTime: Infinity,
     refetchOnWindowFocus: false,
   })
-  const [live, setLive] = React.useState<ActivityLive>("connecting")
   // Entries that arrived live, after the first read (the page fades them in), per feed.
   const feedKey = `${filter.project ?? ""}:${filter.who}`
   const [arrived, setArrived] = React.useState<{ feed: string; ids: ReadonlySet<string> }>({
@@ -681,7 +674,7 @@ export function useActivity(filter: ActivityFilter, channel: string | null, enab
   const loaded = query.data !== undefined
 
   React.useEffect(() => {
-    if (!enabled || !loaded || !channel) return
+    if (!enabled || !loaded) return
     const queryKey = keys.activity({ project: filter.project, who: filter.who })
     const feed = `${filter.project ?? ""}:${filter.who}`
     const cursorNow = () => client.getQueryData<ActivityPage>(queryKey)?.cursor
@@ -692,7 +685,6 @@ export function useActivity(filter: ActivityFilter, channel: string | null, enab
     let again = false
     let wakeTimer: ReturnType<typeof setTimeout> | undefined
     let retry: ReturnType<typeof setTimeout> | undefined
-    let reconnecting: ReturnType<typeof setTimeout> | undefined
 
     async function catchUp() {
       if (running) {
@@ -700,6 +692,7 @@ export function useActivity(filter: ActivityFilter, channel: string | null, enab
         return
       }
       running = true
+      clearTimeout(retry)
       try {
         do {
           again = false
@@ -733,67 +726,36 @@ export function useActivity(filter: ActivityFilter, channel: string | null, enab
           if (page.more) again = true
         } while (again && !disposed)
       } catch (error) {
-        // The cursor is no good any more (board was reset): start the feed over.
-        // Anything else: the next event (or reconnect) tries again from the same cursor.
+        // The cursor is no good any more (database was reset): start the feed over.
         if (!disposed && isApiError(error) && error.status === 400) {
           void client.resetQueries({ queryKey, exact: true })
+        } else if (!disposed) {
+          retry = setTimeout(catchUp, 5000)
         }
       } finally {
         running = false
       }
     }
 
-    // Board's SSE frames: `event: board` for a matching event, bare `id:`
-    // frames as the cursor moves past others. Only the former needs a read;
-    // a burst of them makes one read, at most every 250ms.
-    // No `after`: the stream starts at the head (or Last-Event-ID on a
-    // reconnect), and each open catches up from our own cursor, so nothing
-    // between the first read and the stream is lost.
     const wake = () => {
       wakeTimer ??= setTimeout(() => {
         wakeTimer = undefined
         void catchUp()
       }, 250)
     }
-    let source: EventSource | null = null
-    function connect() {
-      if (disposed) return
-      source = new EventSource(`/api/board/events?${new URLSearchParams({ channel: channel! })}`)
-      source.onopen = () => {
-        clearTimeout(reconnecting)
-        setLive("live")
-        void catchUp()
-      }
-      source.addEventListener("board", wake)
-      source.onerror = () => {
-        if (!source || source.readyState !== EventSource.CLOSED) {
-          // Board ends each stream every few minutes and EventSource reconnects
-          // at once: only say so when it takes a while.
-          clearTimeout(reconnecting)
-          reconnecting = setTimeout(() => setLive("connecting"), 4_000)
-          return
-        }
-        // Refused outright (signed out, server down): EventSource gives up, so retry slowly.
-        source.close()
-        clearTimeout(reconnecting)
-        setLive("offline")
-        retry = setTimeout(connect, 15_000)
-      }
-    }
-    connect()
+    window.addEventListener("bord:activity", wake)
+    void catchUp()
 
     return () => {
       disposed = true
       clearTimeout(wakeTimer)
       clearTimeout(retry)
-      clearTimeout(reconnecting)
-      source?.close()
+      window.removeEventListener("bord:activity", wake)
     }
-  }, [client, enabled, loaded, channel, filter.project, filter.who])
+  }, [client, enabled, loaded, filter.project, filter.who])
 
   return {
     query,
-    live,
     arrived: arrived.feed === feedKey ? arrived.ids : NO_IDS,
   }
 }

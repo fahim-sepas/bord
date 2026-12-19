@@ -133,7 +133,7 @@ export function AgentPulseDock() {
                       <p className="line-clamp-1 text-[0.6875rem] text-muted-foreground">
                         {firstLine(task.text)}
                       </p>
-                      {task.claim ? <LeaseMeter until={task.claim.until} /> : null}
+                      {task.claim ? <LeaseMeter until={task.claim.until} renewedAt={task.updatedAt} /> : null}
                     </Link>
                   </li>
                 ))}

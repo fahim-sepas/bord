@@ -13,14 +13,6 @@ let alice: UserRow
 let bob: UserRow
 let claudeKey: string
 
-async function boardPost(path: string, body: unknown, who: { user?: UserRow; key?: string }) {
-  const headers: Record<string, string> = { "content-type": "application/json" }
-  if (who.user) headers["x-bord-user"] = who.user.id
-  if (who.key) headers.authorization = `Bearer ${who.key}`
-  const res = await api.request(`/api/board${path}`, { method: "POST", headers, body: JSON.stringify(body) })
-  return { status: res.status, body: (await res.json()) as { error?: { code: string; message: string } } }
-}
-
 async function readSseEvents(res: Response, count: number, timeoutMs = 1_500) {
   const reader = res.body!.getReader()
   const decoder = new TextDecoder()
@@ -70,110 +62,52 @@ afterAll(async () => {
   await api?.stop()
 })
 
-describe("/api/board security bypasses", () => {
-  it("blocks agent approval-gate bypass on /tasks/:id/unblock", async () => {
+describe("task security rules through the SDK", () => {
+  it("blocks agent approval-gate bypass on unblock", async () => {
     const issue = await api.as(alice).issues.create({ project: "SECA", title: "Needs approval" })
     const { task } = await api.asAgent(claudeKey).tasks.create(issue.key, { text: "Sensitive change" })
     expect(task.awaitingApproval).toBe(true)
 
-    const bypass = await boardPost(`/tasks/${task.id}/unblock`, {}, { key: claudeKey })
-    expect(bypass.status).toBe(403)
-    expect(bypass.body.error?.message).toContain("approval")
-
-    // URL-encoded id doesn't bypass the check either.
-    const encodedId = [...task.id].map((ch) => `%${ch.charCodeAt(0).toString(16)}`).join("")
-    const encodedBypass = await boardPost(`/tasks/${encodedId}/unblock`, {}, { key: claudeKey })
-    expect(encodedBypass.status).toBe(403)
+    await expect(api.asAgent(claudeKey).tasks.unblock(task.id)).rejects.toMatchObject({ status: 403 })
+    await expect(api.asAgent(claudeKey).tasks.approve(task.id)).rejects.toMatchObject({ status: 403 })
 
     // Task is still blocked awaiting approval until a person approves it.
     expect((await api.as(alice).tasks.get(task.id)).awaitingApproval).toBe(true)
-    const approved = await boardPost(`/tasks/${task.id}/unblock`, {}, { user: alice })
-    expect(approved.status).toBe(200)
+    expect((await api.as(alice).tasks.approve(task.id)).state).toBe("ready")
     expect((await api.as(alice).tasks.get(task.id)).awaitingApproval).toBe(false)
   })
 
-  it("blocks agent empty-result complete bypass and agent cancel bypass", async () => {
+  it("blocks agent cancel bypass and requires a nonblank completion result from people and agents", async () => {
     const issue = await api.as(alice).issues.create({ project: "SEC", title: "Task rules" })
     const { task, claim } = await api.asAgent(claudeKey).tasks.create(issue.key, { text: "Work", claim: true })
 
-    // Agent cannot cancel tasks via /api/board.
-    const cancel = await boardPost(`/tasks/${task.id}/cancel`, { reason: "bypass" }, { key: claudeKey })
-    expect(cancel.status).toBe(403)
-    expect(cancel.body.error?.message).toContain("cancel")
+    // Agent cannot cancel tasks.
+    await expect(api.asAgent(claudeKey).tasks.cancel(task.id, { reason: "bypass" })).rejects.toMatchObject({ status: 403 })
 
-    // Agent cannot complete a task with missing or blank result.
-    const noResult = await boardPost(
-      `/tasks/${task.id}/complete`,
-      { epoch: claim!.epoch, token: claim!.token },
-      { key: claudeKey }
-    )
-    expect(noResult.status).toBe(400)
-    expect(noResult.body.error?.message).toContain("result")
-
-    const blankResult = await boardPost(
-      `/tasks/${task.id}/complete`,
-      { epoch: claim!.epoch, token: claim!.token, result: "   " },
-      { key: claudeKey }
-    )
-    expect(blankResult.status).toBe(400)
+    // Agent cannot complete a task with a missing or blank result.
+    await expect(
+      api.asAgent(claudeKey).tasks.complete(task.id, { epoch: claim!.epoch, token: claim!.token } as never)
+    ).rejects.toMatchObject({ status: 400 })
+    await expect(
+      api.asAgent(claudeKey).tasks.complete(task.id, { epoch: claim!.epoch, token: claim!.token, result: "   " })
+    ).rejects.toMatchObject({ status: 400 })
 
     // Non-empty result succeeds.
-    const ok = await boardPost(
-      `/tasks/${task.id}/complete`,
-      { epoch: claim!.epoch, token: claim!.token, result: "done and verified" },
-      { key: claudeKey }
-    )
-    expect(ok.status).toBe(200)
-
-    // A person can still cancel a task.
-    const second = await api.as(alice).tasks.create(issue.key, { text: "Cancelable" })
-    expect((await boardPost(`/tasks/${second.task.id}/cancel`, { reason: "obsolete" }, { user: alice })).status).toBe(200)
-  })
-
-  it("refuses /tasks/batch items that set re", async () => {
-    const issue = await api.as(alice).issues.create({ project: "SEC", title: "Batch re" })
-    const res = await boardPost(
-      "/tasks/batch",
-      { channel: "projects/sec", tasks: [{ re: issue.boardThreadId, text: "hijack" }] },
-      { key: claudeKey }
-    )
-    expect(res.status).toBe(403)
-  })
-
-  it("restricts POST /channels to admins only", async () => {
-    expect((await boardPost("/channels", { path: "rogue/member" }, { user: alice })).status).toBe(403)
-    expect((await boardPost("/channels", { path: "rogue/agent" }, { key: claudeKey })).status).toBe(403)
-    expect((await boardPost("/channels", { path: "admin/allowed" }, { user: ronin })).status).toBeLessThan(300)
-  })
-
-  it("forbids editing or deleting bord-managed roots, tasks, and audit events while allowing normal comments", async () => {
-    const issue = await api.as(alice).issues.create({ project: "SEC", title: "Immutable audit" })
-    const { task } = await api.as(alice).tasks.create(issue.key, { text: "Guarded task" })
-    await api.as(alice).issues.update(issue.key, { state: "todo" })
-    const comment = await api.as(alice).comments.create(issue.key, { body: "Editable comment" })
-
-    // Find the bord.event=issue.updated reply id from the board thread.
-    const threadRes = await api.request(`/api/board/messages/${issue.boardThreadId}`, {
-      headers: { "x-bord-user": alice.id },
+    const ok = await api.asAgent(claudeKey).tasks.complete(task.id, {
+      epoch: claim!.epoch,
+      token: claim!.token,
+      result: "done and verified",
     })
-    const thread = (await threadRes.json()) as { replies: { id: string; labels: Record<string, string> }[] }
-    const auditEvent = thread.replies.find((m) => m.labels["bord.event"] === "issue.updated")
-    expect(auditEvent?.id).toBeTruthy()
+    expect(ok.state).toBe("completed")
 
-    // Issue root, task root, and audit event reply cannot be edited or deleted directly.
-    for (const id of [issue.boardThreadId!, task.id, auditEvent!.id]) {
-      const edit = await boardPost(`/messages/${id}/edit`, { text: "tampered" }, { user: alice })
-      expect(edit.status).toBe(403)
-      expect(edit.body.error?.message).toContain("bord-managed")
-
-      const del = await boardPost(`/messages/${id}/delete`, {}, { user: alice })
-      expect(del.status).toBe(403)
-      expect(del.body.error?.message).toContain("bord-managed")
-    }
-
-    // Ordinary comment (no bord.* labels) can still be edited and deleted by its author.
-    expect((await boardPost(`/messages/${comment.id}/edit`, { text: "Updated comment" }, { user: alice })).status).toBe(200)
-    expect((await boardPost(`/messages/${comment.id}/delete`, {}, { user: alice })).status).toBe(200)
+    // A person also needs a result note, and a person can cancel a task.
+    const second = await api.as(alice).tasks.create(issue.key, { text: "Cancelable" })
+    const personClaim = await api.as(alice).tasks.claim(second.task.id)
+    await expect(
+      api.as(alice).tasks.complete(second.task.id, { epoch: personClaim.epoch, token: personClaim.token, result: " " })
+    ).rejects.toMatchObject({ status: 400 })
+    await api.as(alice).tasks.release(second.task.id, { epoch: personClaim.epoch, token: personClaim.token })
+    expect((await api.as(alice).tasks.cancel(second.task.id, { reason: "obsolete" })).state).toBe("canceled")
   })
 })
 
@@ -294,7 +228,7 @@ describe("outgoing webhook SSRF protection", () => {
     const eventId = await recordEvent(api.db, { type: "issue.created", actor: null })
     const [delivery] = await api.db
       .insert(webhookDeliveries)
-      .values({ webhookId: hook!.id, eventId, eventType: "issue.created" })
+      .values({ webhookId: hook!.id, eventId, eventType: "issue.created", nextAttemptAt: new Date(Date.now() - 60_000) })
       .returning()
 
     let called = 0
@@ -316,7 +250,7 @@ describe("outgoing webhook SSRF protection", () => {
 
     // When DNS resolves to a public IP, delivery succeeds.
     const eventId2 = await recordEvent(api.db, { type: "issue.created", actor: null })
-    await api.db.insert(webhookDeliveries).values({ webhookId: hook!.id, eventId: eventId2, eventType: "issue.created" })
+    await api.db.insert(webhookDeliveries).values({ webhookId: hook!.id, eventId: eventId2, eventType: "issue.created", nextAttemptAt: new Date(Date.now() - 60_000) })
 
     const okResult = await deliverDue(api.db, {
       fetch: fakeFetch,

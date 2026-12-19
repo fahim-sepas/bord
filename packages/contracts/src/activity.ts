@@ -5,12 +5,7 @@ import { Comment } from "./comments.ts"
 import { TaskState } from "./tasks.ts"
 import { FieldChange } from "./timeline.ts"
 
-/**
- * The activity feed: what people and agents did across every project, newest
- * first, read from board's event feed. It covers what bord's own event log
- * doesn't: messages posted on board directly (`vb`, the board protocol) and
- * replies inside task threads.
- */
+/** Public project history in reverse order, including discussion and task replies. */
 
 /** The issue an entry concerns. `title` is null when the issue was hard-deleted since. */
 export const ActivityIssue = z.object({
@@ -28,7 +23,7 @@ export const ActivityTask = z.object({ id: BoardMessageId, title: z.string() })
 export type ActivityTask = z.infer<typeof ActivityTask>
 
 const base = {
-  /** The board event's cursor. Unique, and the entry's order in the feed. */
+  /** Stable public entry ID. Order and replay use the separate feed cursor. */
   id: z.string(),
   at: Timestamp,
   project: ActivityProject.nullable(),
@@ -65,7 +60,7 @@ export const ActivityEntry = z.discriminatedUnion("kind", [
     kind: z.literal("task_event"),
     actor: ActorRef.nullable(),
     task: ActivityTask,
-    /** Board's event type: `task.claimed`, `task.completed`, … */
+    /** Task transition: `task.claimed`, `task.completed`, … */
     event: z.string(),
     /** The task's state after the event; null when the event doesn't say (`task.created`, `task.unblocked`). */
     state: TaskState.nullable(),
@@ -97,7 +92,7 @@ export const ActivityPage = z.object({
   /** Newest first. */
   items: z.array(ActivityEntry),
   /**
-   * Board's feed position this read reflects. Pass it back as `after` for
+   * The activity position this read reflects. Pass it back as `after` for
    * what comes next; it isn't a page cursor (the feed can't page back).
    */
   cursor: z.string(),

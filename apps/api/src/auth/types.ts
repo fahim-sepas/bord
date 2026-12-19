@@ -2,14 +2,14 @@ import type { UserRow } from "@bord/db"
 
 /**
  * Who a request acts as, resolved by the AuthProvider. Everything downstream
- * (our handlers, board) works from this, never from raw headers.
+ * (our handlers) works from this, never from raw headers.
  */
 export type Actor =
   | { kind: "user"; user: UserRow }
   | {
       kind: "agent"
       agentKeyId: string
-      /** Board profile name, as the key was created ("claude"). */
+      /** Agent name, as the key was created ("claude"). */
       agentName: string
       /** The accountable human: the key's owner. */
       owner: UserRow

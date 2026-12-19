@@ -1,11 +1,12 @@
 "use client"
 
+import { DEFAULT_LEASE_SECONDS } from "@bord/contracts"
 import { cn } from "cn"
 import * as React from "react"
 
 import { Meter, MeterIndicator, MeterTrack } from "@/components/ui/meter"
 
-const DEFAULT_LEASE_MS = 5 * 60_000
+const DEFAULT_LEASE_MS = DEFAULT_LEASE_SECONDS * 1000
 
 /**
  * Isolated 1-second ticking lease gauge so live countdowns never re-render
@@ -13,10 +14,12 @@ const DEFAULT_LEASE_MS = 5 * 60_000
  */
 export function LeaseMeter({
   until,
+  renewedAt,
   compact = false,
   className,
 }: {
   until: string
+  renewedAt?: string
   compact?: boolean
   className?: string
 }) {
@@ -28,6 +31,7 @@ export function LeaseMeter({
   }, [])
 
   const target = Date.parse(until)
+  const duration = renewedAt ? target - Date.parse(renewedAt) : DEFAULT_LEASE_MS
   const leftMs = Number.isFinite(target) ? target - now : 0
   const expired = leftMs <= 0
   const seconds = Math.max(0, Math.ceil(leftMs / 1000))
@@ -38,7 +42,7 @@ export function LeaseMeter({
     : minutes > 0
       ? `${minutes}m ${rest}s left`
       : `${rest}s left`
-  const pct = expired ? 0 : Math.min(100, Math.max(4, (leftMs / DEFAULT_LEASE_MS) * 100))
+  const pct = expired ? 0 : Math.min(100, Math.max(4, (leftMs / (duration > 0 ? duration : DEFAULT_LEASE_MS)) * 100))
   const tone = expired
     ? "bg-destructive"
     : leftMs < 60_000

@@ -1,6 +1,4 @@
-import { type ActorRef, boardActorId, parseBoardActorId } from "@bord/contracts"
-import { type Db, users } from "@bord/db"
-import { inArray } from "drizzle-orm"
+import { type ActorRef, boardActorId } from "@bord/contracts"
 import type { Actor } from "../auth/types.ts"
 import { actorUser } from "../auth/types.ts"
 
@@ -39,23 +37,4 @@ export function actorColumns(actor: Actor) {
     agentKeyId: actor.kind === "agent" ? actor.agentKeyId : null,
     agentName: actor.kind === "agent" ? actor.agentName : null,
   }
-}
-
-/**
- * Resolves board actor ids (`bord:user:<id>+claude`) to ActorRefs in one
- * query. Ids that aren't ours (board's own code, syncs) map to null.
- */
-export async function resolveBoardActors(db: Db, ids: Iterable<string>): Promise<Map<string, ActorRef | null>> {
-  const parsed = new Map([...new Set(ids)].map((id) => [id, parseBoardActorId(id)] as const))
-  const userIds = [...new Set([...parsed.values()].flatMap((p) => (p ? [p.userId] : [])))]
-  const found = userIds.length
-    ? await db.select().from(users).where(inArray(users.id, userIds))
-    : []
-  const byId = new Map(found.map((u) => [u.id, u]))
-  const out = new Map<string, ActorRef | null>()
-  for (const [id, p] of parsed) {
-    const user = p && byId.get(p.userId)
-    out.set(id, user ? actorRef(user, p.agentName ? { id: null, name: p.agentName } : null) : null)
-  }
-  return out
 }

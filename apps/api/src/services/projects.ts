@@ -2,7 +2,6 @@ import { type ParsedBody, type ParsedQuery, type Project, projectChannel } from 
 import { type Db, type ProjectRow, projects } from "@bord/db"
 import { and, asc, eq, isNotNull, isNull, type SQL } from "drizzle-orm"
 import type { Actor } from "../auth/types.ts"
-import type { BoardService } from "../board/index.ts"
 import { ApiError, notFound } from "../http/errors.ts"
 import { appendEvent } from "./events.ts"
 
@@ -45,9 +44,9 @@ export async function listProjects(
   return rows.map(toProject)
 }
 
-/** Creates the project and its board channel (as the caller). */
+/** The channel slug remains part of the public project contract. */
 export async function createProject(
-  deps: { db: Db; board: BoardService },
+  deps: { db: Db },
   actor: Actor,
   input: ParsedBody<"createProject">
 ): Promise<Project> {
@@ -66,7 +65,6 @@ export async function createProject(
       .returning()
     const row = inserted[0]
     if (!row) throw new ApiError("conflict", `project key ${input.key} is taken`)
-    await deps.board.gateway.as(actor).createChannel(channel)
     await appendEvent(tx, { type: "project.changed", actor, projectId: row.id })
     return toProject(row)
   })
@@ -85,7 +83,7 @@ export async function updateProject(
 ): Promise<Project> {
   const found = await findProject(db, actor, ref)
   return db.transaction(async (tx) => {
-    const [current] = await tx.select().from(projects).where(eq(projects.id, found.id)).for("update")
+    const [current] = await tx.select().from(projects).where(eq(projects.id, found.id)).for("no key update")
     if (!current) throw notFound(`project ${ref}`)
     const changes: Record<string, { from: unknown; to: unknown }> = {}
     for (const field of ["name", "description", "requireAgentTaskApproval"] as const) {

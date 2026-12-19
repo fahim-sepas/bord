@@ -2,9 +2,6 @@
 export type Config = {
   port: number
   databaseUrl: string
-  /** Public URL of board's mount, e.g. http://localhost:4000/api/board. */
-  boardUrl: string
-  boardAutoMigrate: boolean
   /** `better-auth` (passwords, sessions) or `mock` (dev/test: x-bord-user, dev cookie). */
   auth: AuthMode
   betterAuth: {
@@ -68,8 +65,6 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   return {
     port,
     databaseUrl,
-    boardUrl: (env.BORD_BOARD_URL ?? `http://localhost:${port}/api/board`).replace(/\/+$/, ""),
-    boardAutoMigrate: (env.BOARD_AUTO_MIGRATE ?? "true") === "true",
     auth,
     betterAuth: {
       secret: env.BETTER_AUTH_SECRET || env.AUTH_SECRET || undefined,

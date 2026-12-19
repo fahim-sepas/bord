@@ -1,0 +1,15 @@
+{
+  "name": "bord-board-export",
+  "version": "0.0.1",
+  "private": true,
+  "type": "module",
+  "description": "One-time exporter for @vercel/board 0.64.0 snapshots. Not installed by the bord workspace.",
+  "scripts": {
+    "export": "node export.ts",
+    "import": "node import.ts"
+  },
+  "dependencies": {
+    "@vercel/board": "0.64.0",
+    "pg": "^8.23.1"
+  }
+}

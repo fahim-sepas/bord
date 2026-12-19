@@ -1,8 +1,7 @@
-import { eventLog, issues, projects } from "@bord/db"
-import type { ThreadView } from "@vercel/board"
-import { and, desc, eq, inArray } from "drizzle-orm"
+import { boardActorId, type ActivityEntry, DEFAULT_LEASE_SECONDS } from "@bord/contracts"
+import { activity, eventLog, issues, messages, projects, taskDependencies, tasks } from "@bord/db"
+import { and, asc, desc, eq, inArray } from "drizzle-orm"
 import { afterAll, beforeAll, describe, expect, it } from "vitest"
-import { effectiveState, toTask } from "../src/services/tasks.ts"
 import { startApi, type TestApi } from "./harness.ts"
 
 let api: TestApi
@@ -33,13 +32,18 @@ async function issueRow(id: string) {
   return row!
 }
 
-async function thread(id: string): Promise<ThreadView> {
-  const res = await api.request(`/api/board/messages/${id}?limit=50`, { headers: { "x-bord-user": ronin.id } })
-  return (await res.json()) as ThreadView
+async function taskRow(id: string) {
+  const [row] = await api.db.select().from(tasks).where(eq(tasks.id, id))
+  return row
+}
+
+async function history(issueId: string): Promise<ActivityEntry[]> {
+  const rows = await api.db.select().from(activity).where(eq(activity.issueId, issueId)).orderBy(asc(activity.position))
+  return rows.map((r) => r.entry)
 }
 
 describe("task lifecycle", () => {
-  it("creates a task in the issue's thread channel, lists and gets it", async () => {
+  it("creates a native task, lists and gets it", async () => {
     const issue = await person().issues.create({ project: "TSK", title: "Fix the login bug", state: "todo" })
     const { task, claim } = await person().tasks.create(issue.key, { text: "Reproduce it", labels: ["step=repro"] })
     expect(claim).toBeNull()
@@ -52,6 +56,19 @@ describe("task lifecycle", () => {
       claim: null,
       awaitingApproval: false,
     })
+    const row = await taskRow(task.id)
+    expect(row).toMatchObject({
+      issueId: issue.id,
+      text: "Reproduce it",
+      state: "ready",
+      labels: ["step=repro"],
+      assignedTo: null,
+      epoch: 0,
+      claimActor: null,
+      claimUntil: null,
+      tokenHash: null,
+    })
+    expect(row!.createdBy).toMatchObject({ kind: "user", username: "alice" })
     expect(await person().tasks.get(task.id)).toEqual(task)
     const list = await person().tasks.list(issue.key)
     expect(list.items.map((t) => t.id)).toEqual([task.id])
@@ -61,17 +78,36 @@ describe("task lifecycle", () => {
   })
 
   it("claim → renew → complete (result required) → issue in_progress then in_review", async () => {
-    const issue = await person().issues.create({ project: "TSK", title: "Ship it", state: "todo", assigneeUserId: alice.id })
+    const issue = await person().issues.create({
+      project: "TSK",
+      title: "Ship it",
+      state: "todo",
+      assigneeUserId: alice.id,
+    })
     const { task } = await person().tasks.create(issue.id, { text: "Write the patch" })
 
     const claimed = await agent().tasks.claim(task.id, { lease: 120 })
     expect(claimed.task.state).toBe("claimed")
     expect(claimed.task.claim?.claimedBy).toMatchObject({ kind: "agent", displayName: "claude via ronin" })
     expect(claimed.token).toBeTruthy()
+    const claimedRow = await taskRow(task.id)
+    expect(claimedRow).toMatchObject({ state: "claimed", epoch: 1 })
+    expect(claimedRow!.claimActor).toMatchObject({
+      kind: "agent",
+      agentName: "claude",
+      displayName: "claude via ronin",
+    })
+    expect(claimedRow!.claimUntil?.toISOString()).toBe(claimed.until)
+    expect(claimedRow!.tokenHash).toBeTruthy()
+    expect(claimedRow!.tokenHash).not.toBe(claimed.token)
+    expect(claimedRow!.tokenHash).not.toContain(claimed.token)
     expect((await issueRow(issue.id)).state).toBe("in_progress")
 
     const renewed = await agent().tasks.renew(task.id, { epoch: claimed.epoch, token: claimed.token, lease: 300 })
     expect(Date.parse(renewed.until)).toBeGreaterThan(Date.parse(claimed.until))
+    const renewedRow = await taskRow(task.id)
+    expect(renewedRow).toMatchObject({ state: "claimed", epoch: 1 })
+    expect(renewedRow!.claimUntil?.toISOString()).toBe(renewed.until)
 
     await expect(
       agent().tasks.complete(task.id, { epoch: claimed.epoch, token: claimed.token, result: " " })
@@ -87,11 +123,16 @@ describe("task lifecycle", () => {
       result: "fixed in a1b2c3, tests pass",
     })
     expect(done).toMatchObject({ state: "completed", result: "fixed in a1b2c3, tests pass", claim: null })
+    const doneRow = await taskRow(task.id)
+    expect(doneRow).toMatchObject({ state: "completed", result: "fixed in a1b2c3, tests pass", epoch: 1 })
+    expect(doneRow!.claimActor).toBeNull()
+    expect(doneRow!.claimUntil).toBeNull()
+    expect(doneRow!.tokenHash).toBeNull()
 
     const row = await issueRow(issue.id)
     expect(row.state).toBe("in_review")
 
-    // Derived writes are system events with their diff, and notes in the thread.
+    // Derived writes are system events with their diff, and native history entries.
     const derived = await api.db
       .select()
       .from(eventLog)
@@ -102,14 +143,7 @@ describe("task lifecycle", () => {
       expect.objectContaining({ cause: "derived", changes: { state: { from: "in_progress", to: "in_review" } } }),
     ])
     expect(derived.every((e) => e.actorUserId === null)).toBe(true)
-    const notes = (await thread(issue.boardThreadId!)).replies.filter((m) => m.labels["bord.event"] === "issue.updated")
-    expect(notes.map((m) => m.text)).toEqual([
-      expect.stringContaining("state: todo → in_progress"),
-      expect.stringContaining("state: in_progress → in_review"),
-    ])
 
-    // Regression: derived edits used to render as an "unknown" actor with no
-    // changes, because their thread message wasn't joined to its event.
     const timeline = await api.as(ronin).timeline.get(issue.key)
     const derivedEntries = timeline.items.filter((entry) => entry.kind === "issue_updated")
     expect(derivedEntries).toMatchObject([
@@ -124,6 +158,8 @@ describe("task lifecycle", () => {
         note: "all its tasks are completed",
       },
     ])
+    // System edits are history, not comments.
+    expect((await person().comments.list(issue.key)).items).toEqual([])
 
     const changed = await api.db
       .select()
@@ -159,29 +195,116 @@ describe("task lifecycle", () => {
     expect((await issueRow(issue.id)).state).toBe("in_review")
   })
 
-  it("of two claimers racing, one lands; release makes it claimable again", async () => {
+  it("competing claims: exactly one lands; release makes it claimable again with a new epoch", async () => {
     const issue = await person().issues.create({ project: "TSK", title: "Race" })
     const { task } = await person().tasks.create(issue.id, { text: "contested" })
-    const results = await Promise.allSettled([agent().tasks.claim(task.id), person().tasks.claim(task.id)])
+    const results = await Promise.allSettled(
+      Array.from({ length: 6 }, (_, i) => (i % 2 === 0 ? agent().tasks.claim(task.id) : person().tasks.claim(task.id)))
+    )
     const won = results.filter((r) => r.status === "fulfilled")
     const lost = results.filter((r) => r.status === "rejected")
     expect(won).toHaveLength(1)
-    expect(lost).toHaveLength(1)
-    expect((lost[0] as PromiseRejectedResult).reason).toMatchObject({ status: 409, code: "conflict" })
+    expect(lost).toHaveLength(5)
+    for (const r of lost) expect((r as PromiseRejectedResult).reason).toMatchObject({ status: 409, code: "conflict" })
 
-    const winner = (won[0] as PromiseFulfilledResult<Awaited<ReturnType<ReturnType<typeof agent>["tasks"]["claim"]>>>).value
+    const winner = (won[0] as PromiseFulfilledResult<Awaited<ReturnType<ReturnType<typeof agent>["tasks"]["claim"]>>>)
+      .value
+    const claimedRow = await taskRow(task.id)
+    expect(claimedRow).toMatchObject({ state: "claimed", epoch: 1 })
+    expect(claimedRow!.tokenHash).toBeTruthy()
+    expect(claimedRow!.tokenHash).not.toContain(winner.token)
+
     const holder = winner.task.claim!.claimedBy!.kind === "agent" ? agent() : person()
     const released = await holder.tasks.release(task.id, { epoch: winner.epoch, token: winner.token })
     expect(released.state).toBe("ready")
+    const releasedRow = await taskRow(task.id)
+    expect(releasedRow).toMatchObject({ state: "ready", epoch: 1 })
+    expect(releasedRow!.claimActor).toBeNull()
+    expect(releasedRow!.tokenHash).toBeNull()
     const again = await person().tasks.claim(task.id)
     expect(again.epoch).toBe(winner.epoch + 1)
+    expect(again.token).not.toBe(winner.token)
   })
 
-  it("supports needs between tasks of the same issue", async () => {
+  it("rejects stale claim proofs and lets another actor reclaim an expired lease without the worker", async () => {
+    const issue = await person().issues.create({ project: "TSK", title: "Leases" })
+    const { task } = await person().tasks.create(issue.id, { text: "lease me" })
+
+    // Omitting the lease uses the contract's observed default.
+    const first = await agent().tasks.claim(task.id)
+    const seconds = (Date.parse(first.until) - Date.now()) / 1000
+    expect(seconds).toBeGreaterThan(DEFAULT_LEASE_SECONDS - 10)
+    expect(seconds).toBeLessThanOrEqual(DEFAULT_LEASE_SECONDS)
+
+    await agent().tasks.release(task.id, { epoch: first.epoch, token: first.token })
+    const second = await person().tasks.claim(task.id)
+    expect(second.epoch).toBe(first.epoch + 1)
+    expect(second.token).not.toBe(first.token)
+
+    // Old epoch/token after release and reclaim is stale for every claim-bound write.
+    await expect(agent().tasks.renew(task.id, { epoch: first.epoch, token: first.token })).rejects.toMatchObject({
+      status: 409,
+    })
+    await expect(agent().tasks.release(task.id, { epoch: first.epoch, token: first.token })).rejects.toMatchObject({
+      status: 409,
+    })
+    await expect(
+      agent().tasks.complete(task.id, { epoch: first.epoch, token: first.token, result: "old" })
+    ).rejects.toMatchObject({ status: 409 })
+    await expect(
+      agent().tasks.fail(task.id, { epoch: first.epoch, token: first.token, reason: "old" })
+    ).rejects.toMatchObject({
+      status: 409,
+    })
+    await expect(
+      agent().tasks.block(task.id, { epoch: first.epoch, token: first.token, question: "old?" })
+    ).rejects.toMatchObject({
+      status: 409,
+    })
+    expect(await taskRow(task.id)).toMatchObject({ state: "claimed", epoch: second.epoch })
+    expect((await person().tasks.get(task.id)).claim?.claimedBy).toMatchObject({ kind: "user", username: "alice" })
+
+    await person().tasks.release(task.id, { epoch: second.epoch, token: second.token })
+
+    // An expired claim is reclaimable even though no worker sweep ran.
+    const expiring = await agent().tasks.claim(task.id, { lease: 60 })
+    await api.db
+      .update(tasks)
+      .set({ claimUntil: new Date(Date.now() - 60_000) })
+      .where(eq(tasks.id, task.id))
+    await expect(agent().tasks.renew(task.id, { epoch: expiring.epoch, token: expiring.token })).rejects.toMatchObject({
+      status: 409,
+    })
+    await expect(
+      agent().tasks.complete(task.id, { epoch: expiring.epoch, token: expiring.token, result: "late" })
+    ).rejects.toMatchObject({ status: 409 })
+    expect(await person().tasks.get(task.id)).toMatchObject({ state: "ready", claim: null })
+
+    const reclaimed = await person().tasks.claim(task.id)
+    expect(reclaimed.epoch).toBe(expiring.epoch + 1)
+    expect(reclaimed.token).not.toBe(expiring.token)
+    await expect(
+      agent().tasks.release(task.id, { epoch: expiring.epoch, token: expiring.token })
+    ).rejects.toMatchObject({ status: 409 })
+    await expect(
+      agent().tasks.complete(task.id, { epoch: expiring.epoch, token: expiring.token, result: "late" })
+    ).rejects.toMatchObject({ status: 409 })
+    const finished = await person().tasks.complete(task.id, {
+      epoch: reclaimed.epoch,
+      token: reclaimed.token,
+      result: "finished",
+    })
+    expect(finished).toMatchObject({ state: "completed", result: "finished" })
+  })
+
+  it("supports native dependencies between tasks of the same issue", async () => {
     const issue = await person().issues.create({ project: "TSK", title: "Pipeline" })
     const first = (await person().tasks.create(issue.id, { text: "build" })).task
     const second = (await person().tasks.create(issue.id, { text: "deploy", needs: [first.id] })).task
     expect(second).toMatchObject({ state: "waiting", needs: [first.id] })
+    expect(await api.db.select().from(taskDependencies).where(eq(taskDependencies.taskId, second.id))).toEqual([
+      expect.objectContaining({ taskId: second.id, needsId: first.id, position: 0 }),
+    ])
     await expect(person().tasks.claim(second.id)).rejects.toMatchObject({ status: 409 })
 
     const other = await person().issues.create({ project: "TSK", title: "Unrelated" })
@@ -194,8 +317,7 @@ describe("task lifecycle", () => {
     expect((await person().tasks.get(second.id)).state).toBe("ready")
     expect((await person().tasks.list(issue.id, { state: ["completed"] })).items.map((t) => t.id)).toEqual([first.id])
 
-    // Board readied the dependent task itself: the timeline shows "bord",
-    // not an unknown actor.
+    // The native system readied the dependent task itself.
     const ready = (await person().timeline.get(issue.key)).items.find(
       (entry) => entry.kind === "task_event" && entry.taskId === second.id && entry.state === "ready"
     )
@@ -209,11 +331,22 @@ describe("task lifecycle", () => {
     const issue = await person().issues.create({ project: "TSK", title: "Hard one" })
     const { task, claim } = await agent().tasks.create(issue.id, { text: "try it", claim: true, lease: 60 })
     expect(claim).not.toBeNull()
-    const failed = await agent().tasks.fail(task.id, { epoch: claim!.epoch, token: claim!.token, reason: "can't reproduce" })
-    expect(failed).toMatchObject({ state: "failed", reason: "can't reproduce" })
+    const failed = await agent().tasks.fail(task.id, {
+      epoch: claim!.epoch,
+      token: claim!.token,
+      reason: "can't reproduce",
+    })
+    expect(failed).toMatchObject({ state: "failed", reason: "can't reproduce", claim: null })
+    expect(await taskRow(task.id)).toMatchObject({
+      state: "failed",
+      reason: "can't reproduce",
+      claimActor: null,
+      claimUntil: null,
+      tokenHash: null,
+    })
   })
 
-  it("block with a question sets needs input; answering unblocks and clears it", async () => {
+  it("block with a question sets needs input; answering stores a task reply, unblocks and clears it", async () => {
     const issue = await person().issues.create({ project: "TSK", title: "Ask a human", assigneeUserId: alice.id })
     const { task, claim } = await agent().tasks.create(issue.id, { text: "migrate db", claim: true })
     const blocked = await agent().tasks.block(task.id, {
@@ -221,8 +354,18 @@ describe("task lifecycle", () => {
       epoch: claim!.epoch,
       token: claim!.token,
     })
-    expect(blocked).toMatchObject({ state: "blocked", blocked: { kind: "question", reason: "Drop the legacy column?" } })
+    expect(blocked).toMatchObject({
+      state: "blocked",
+      blocked: { kind: "question", reason: "Drop the legacy column?" },
+    })
     expect((await issueRow(issue.id)).needsInput).toBe(true)
+    expect(await taskRow(task.id)).toMatchObject({
+      state: "blocked",
+      blockedKind: "question",
+      blockedReason: "Drop the legacy column?",
+      claimActor: null,
+      tokenHash: null,
+    })
     const [event] = await api.db
       .select()
       .from(eventLog)
@@ -239,8 +382,14 @@ describe("task lifecycle", () => {
     const unblocked = await person().tasks.unblock(task.id, { answer: "Yes, drop it." })
     expect(unblocked.state).toBe("ready")
     expect((await issueRow(issue.id)).needsInput).toBe(false)
-    const replies = (await thread(task.id)).replies
-    expect(replies.map((m) => m.text)).toContain("Yes, drop it.")
+    const replies = await api.db.select().from(messages).where(eq(messages.taskId, task.id)).orderBy(asc(messages.id))
+    expect(replies.map((m) => m.body)).toContain("Yes, drop it.")
+    expect(replies.find((m) => m.body === "Yes, drop it.")).toMatchObject({
+      projectId: issue.projectId,
+      issueId: issue.id,
+      authorDisplay: "alice",
+    })
+    expect(replies.find((m) => m.body === "Yes, drop it.")?.author).toMatchObject({ kind: "user", username: "alice" })
   })
 
   it("agents can't cancel tasks; people can", async () => {
@@ -251,11 +400,134 @@ describe("task lifecycle", () => {
       state: "canceled",
       reason: "superseded",
     })
+    expect(await taskRow(task.id)).toMatchObject({ state: "canceled", reason: "superseded" })
+  })
+
+  it("people reopen a failed task in place, preserving id, labels and assignee, and releasing dependents", async () => {
+    const issue = await person().issues.create({ project: "TSK", title: "Reopen in place", state: "todo" })
+    const assignee = boardActorId(alice.id)
+    const { task } = await person().tasks.create(issue.id, {
+      text: "first attempt",
+      labels: ["step=retry"],
+      assignedTo: assignee,
+    })
+    const { task: dependent } = await person().tasks.create(issue.id, { text: "after it", needs: [task.id] })
+    expect(dependent.state).toBe("waiting")
+
+    const first = await person().tasks.claim(task.id, { lease: 120 })
+    await person().tasks.fail(task.id, { epoch: first.epoch, token: first.token, reason: "flaky" })
+    expect((await person().tasks.get(dependent.id)).state).toBe("waiting")
+
+    await expect(agent().tasks.reopen(task.id)).rejects.toMatchObject({ status: 403 })
+    const reopened = await person().tasks.reopen(task.id)
+    expect(reopened).toMatchObject({
+      id: task.id,
+      state: "ready",
+      labels: ["step=retry"],
+      assignedTo: assignee,
+      reason: null,
+      claim: null,
+    })
+    expect(await taskRow(task.id)).toMatchObject({
+      id: task.id,
+      state: "ready",
+      labels: ["step=retry"],
+      assignedTo: assignee,
+      reason: null,
+      claimActor: null,
+      claimUntil: null,
+      tokenHash: null,
+    })
+    const reopenedEntry = (await history(issue.id)).find(
+      (entry) => entry.kind === "task_event" && entry.task.id === task.id && entry.event === "task.reopened"
+    )
+    expect(reopenedEntry).toMatchObject({
+      kind: "task_event",
+      actor: { kind: "user", username: "alice" },
+      task: { id: task.id, title: "first attempt" },
+      state: "ready",
+    })
+    const timeline = await person().timeline.get(issue.key)
+    const timelineEntry = timeline.items.find(
+      (entry) => entry.kind === "task_event" && entry.taskId === task.id && entry.text.includes("reopened task")
+    )
+    expect(timelineEntry).toMatchObject({ actor: { kind: "user", username: "alice" }, state: "ready" })
+
+    // The same task is claimable again; completing it releases its dependent.
+    const second = await person().tasks.claim(task.id)
+    expect(second.epoch).toBeGreaterThan(first.epoch)
+    await person().tasks.complete(task.id, { epoch: second.epoch, token: second.token, result: "retry worked" })
+    expect((await person().tasks.get(dependent.id)).state).toBe("ready")
+  })
+
+  it("writes task state, derived issue state and history atomically", async () => {
+    const issue = await person().issues.create({ project: "TSK", title: "Transactional history", state: "todo" })
+    const { task } = await person().tasks.create(issue.id, { text: "Ship", labels: ["area=core"] })
+    const claim = await agent().tasks.claim(task.id, { lease: 120 })
+
+    const beforeTask = await taskRow(task.id)
+    const beforeIssue = await issueRow(issue.id)
+    const beforeHistory = (await api.db.select().from(activity).where(eq(activity.issueId, issue.id))).length
+    const beforeEvents = (await api.db.select().from(eventLog).where(eq(eventLog.issueId, issue.id))).length
+
+    await expect(
+      agent().tasks.complete(task.id, { epoch: claim.epoch, token: "wrong", result: "done" })
+    ).rejects.toMatchObject({ status: 409 })
+    await expect(
+      agent().tasks.complete(task.id, { epoch: claim.epoch, token: claim.token, result: "   " })
+    ).rejects.toMatchObject({ status: 400 })
+    expect(await taskRow(task.id)).toEqual(beforeTask)
+    expect(await issueRow(issue.id)).toEqual(beforeIssue)
+    expect((await api.db.select().from(activity).where(eq(activity.issueId, issue.id))).length).toBe(beforeHistory)
+    expect((await api.db.select().from(eventLog).where(eq(eventLog.issueId, issue.id))).length).toBe(beforeEvents)
+
+    await agent().tasks.complete(task.id, { epoch: claim.epoch, token: claim.token, result: "verified" })
+    expect(await taskRow(task.id)).toMatchObject({ id: task.id, state: "completed", result: "verified" })
+    expect((await issueRow(issue.id)).state).toBe("in_review")
+
+    const entries = await history(issue.id)
+    expect(
+      entries.map((entry) =>
+        entry.kind === "task_event"
+          ? `task:${entry.event}`
+          : entry.kind === "issue_updated"
+            ? `issue_updated:${entry.changes.map((c) => c.field).join(",")}`
+            : entry.kind
+      )
+    ).toEqual([
+      "issue_created",
+      "task:task.created",
+      "task:task.claimed",
+      "issue_updated:state",
+      "task:task.completed",
+      "issue_updated:state",
+    ])
+    const completed = entries.find((entry) => entry.kind === "task_event" && entry.event === "task.completed")
+    expect(completed).toMatchObject({
+      kind: "task_event",
+      project: { id: issue.projectId, key: "TSK" },
+      issue: { id: issue.id, key: issue.key, title: "Transactional history" },
+      task: { id: task.id, title: "Ship" },
+      state: "completed",
+      detail: "verified",
+      actor: { kind: "agent", displayName: "claude via ronin" },
+    })
+    const completedRow = (
+      await api.db.select().from(activity).where(eq(activity.issueId, issue.id)).orderBy(asc(activity.position))
+    ).find((row) => row.entry.kind === "task_event" && row.entry.event === "task.completed")
+    expect(completedRow).toMatchObject({
+      projectId: issue.projectId,
+      issueId: issue.id,
+      taskId: task.id,
+    })
   })
 
   it("refuses reserved labels, unknown tasks and other projects' tasks for scoped keys", async () => {
     const issue = await person().issues.create({ project: "TSK", title: "Labels" })
     await expect(person().tasks.create(issue.id, { text: "x", labels: ["bord.issue=evil"] })).rejects.toMatchObject({
+      status: 400,
+    })
+    await expect(person().tasks.create(issue.id, { text: "x", labels: ["board.kind=task"] })).rejects.toMatchObject({
       status: 400,
     })
     await expect(person().tasks.get("999999999")).rejects.toMatchObject({ status: 404 })
@@ -278,6 +550,7 @@ describe("approval gate", () => {
     expect(task).toMatchObject({ state: "blocked", awaitingApproval: true, blocked: { kind: "approval" } })
     // An approval hold isn't a question: no needs-input.
     expect((await issueRow(issue.id)).needsInput).toBe(false)
+    expect(await taskRow(task.id)).toMatchObject({ state: "blocked", blockedKind: "approval", claimActor: null })
 
     await expect(agent().tasks.claim(task.id)).rejects.toMatchObject({ status: 409 })
     await expect(agent().tasks.unblock(task.id)).rejects.toMatchObject({ status: 403 })
@@ -285,6 +558,7 @@ describe("approval gate", () => {
 
     const approved = await person().tasks.approve(task.id)
     expect(approved).toMatchObject({ state: "ready", awaitingApproval: false, blocked: null })
+    expect(await taskRow(task.id)).toMatchObject({ state: "ready", blockedKind: null, blockedReason: null })
     await expect(person().tasks.approve(task.id)).rejects.toMatchObject({ status: 409 })
 
     const claimed = await agent().tasks.claim(task.id)
@@ -296,17 +570,5 @@ describe("approval gate", () => {
     const issue = await person().issues.create({ project: "GATE", title: "Person's task" })
     const { task } = await person().tasks.create(issue.id, { text: "by hand" })
     expect(task).toMatchObject({ state: "ready", awaitingApproval: false })
-  })
-})
-
-describe("task view", () => {
-  it("shows a claim whose lease ran out as ready", async () => {
-    const issue = await person().issues.create({ project: "TSK", title: "Lapsed" })
-    const { task } = await person().tasks.create(issue.id, { text: "slow", claim: true, lease: 60 })
-    const message = (await thread(task.id)).message
-    const later = Date.now() + 3_600_000
-    expect(effectiveState(message)).toBe("claimed")
-    expect(effectiveState(message, later)).toBe("ready")
-    expect(toTask(message, new Map(), later)).toMatchObject({ state: "ready", claim: null })
   })
 })

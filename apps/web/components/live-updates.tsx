@@ -186,7 +186,9 @@ export function LiveUpdates({ children }: { children: React.ReactNode }) {
 
     const onEvent = (message: MessageEvent<string>) => {
       try {
-        record(pending, JSON.parse(message.data) as BordEvent)
+        const event = JSON.parse(message.data) as BordEvent
+        record(pending, event)
+        if (event.issueId) window.dispatchEvent(new Event("bord:activity"))
         scheduleFlush()
       } catch {
         // Malformed frames are ignored; reconnect catches up.
@@ -197,8 +199,9 @@ export function LiveUpdates({ children }: { children: React.ReactNode }) {
       if (disposed) return
       source = new EventSource(routes.events.path)
       source.onopen = () => {
+        window.dispatchEvent(new Event("bord:activity"))
         setStatus((previous) => {
-          if (previous !== "live" && previous !== "connecting") void client.invalidateQueries()
+          if (previous !== "live" && previous !== "connecting") void client.invalidateQueries({ predicate: (query) => query.queryKey[0] !== "activity" })
           return "live"
         })
       }

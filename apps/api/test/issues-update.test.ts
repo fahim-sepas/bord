@@ -1,7 +1,15 @@
-import { type BordEventData, BordEvent } from "@bord/contracts"
-import { agentKeys, eventLog, issueRelations, type UserRow } from "@bord/db"
-import type { ThreadView } from "@vercel/board"
-import { desc, eq } from "drizzle-orm"
+import { type ActivityEntry, type BordEventData, BordEvent } from "@bord/contracts"
+import {
+  activity,
+  agentKeys,
+  eventLog,
+  issueRelations,
+  issues,
+  taskDependencies,
+  tasks,
+  type UserRow,
+} from "@bord/db"
+import { asc, desc, eq } from "drizzle-orm"
 import { afterAll, beforeAll, describe, expect, it } from "vitest"
 import { startApi, type TestApi } from "./harness.ts"
 
@@ -11,7 +19,7 @@ let alice: UserRow
 let bob: UserRow
 let claudeKey: string
 let scopedKey: string
-let upd: { id: string }
+let upd: { id: string; key: string }
 
 beforeAll(async () => {
   api = await startApi()
@@ -29,10 +37,9 @@ afterAll(async () => {
   await api?.stop()
 })
 
-async function thread(id: string): Promise<ThreadView> {
-  const res = await api.request(`/api/board/messages/${id}?limit=100`, { headers: { "x-bord-user": ronin.id } })
-  expect(res.status).toBe(200)
-  return (await res.json()) as ThreadView
+async function history(issueId: string): Promise<ActivityEntry[]> {
+  const rows = await api.db.select().from(activity).where(eq(activity.issueId, issueId)).orderBy(asc(activity.position))
+  return rows.map((r) => r.entry)
 }
 
 async function lastEvent(issueId: string) {
@@ -40,8 +47,13 @@ async function lastEvent(issueId: string) {
   return row!
 }
 
+function changesOf(entry: ActivityEntry) {
+  if (entry.kind !== "issue_updated") throw new Error(`expected issue_updated, got ${entry.kind}`)
+  return Object.fromEntries(entry.changes.map((c) => [c.field, { from: c.from, to: c.to }]))
+}
+
 describe("updateIssue", () => {
-  it("edits fields, posts the edit into the thread as the caller, and appends issue.updated with the diff", async () => {
+  it("edits fields, writes an immutable history entry as the caller, and appends issue.updated with the diff", async () => {
     const issue = await api.as(alice).issues.create({ project: "UPD", title: "Search is slow", labels: ["type=bug"] })
     const updated = await api.as(bob).issues.update(issue.key, {
       title: "Search is slow on big projects",
@@ -63,19 +75,27 @@ describe("updateIssue", () => {
     })
     expect(updated.updatedAt > issue.updatedAt).toBe(true)
 
-    const t = await thread(issue.boardThreadId!)
-    const edit = t.replies.at(-1)!
-    expect(edit.labels).toMatchObject({ "bord.event": "issue.updated" })
-    expect(edit.author).toMatchObject({ kind: "person", handle: "bob" })
-    expect(edit.text).toContain(`Updated **${issue.key}**`)
-    expect(edit.text).toContain("state: `backlog` → `in_progress`")
-    expect(edit.text).toContain("assignee: none → alice")
-    expect(edit.text).toContain("labels: +`area=search`")
+    const entries = await history(issue.id)
+    const edit = entries.at(-1)!
+    expect(edit).toMatchObject({
+      kind: "issue_updated",
+      actor: { kind: "user", username: "bob" },
+      project: { id: issue.projectId, key: "UPD" },
+      issue: { id: issue.id, key: issue.key },
+    })
+    expect(changesOf(edit)).toEqual({
+      title: { from: "Search is slow", to: "Search is slow on big projects" },
+      state: { from: "backlog", to: "in_progress" },
+      priority: { from: "none", to: "high" },
+      assigneeUserId: { from: null, to: alice.id },
+      labels: { from: ["type=bug"], to: ["type=bug", "area=search"] },
+      dueDate: { from: null, to: "2026-12-31" },
+      estimate: { from: null, to: 3 },
+    })
 
     const event = await lastEvent(issue.id)
-    expect(event).toMatchObject({ type: "issue.updated", actorUserId: bob.id, messageId: edit.id, projectId: issue.projectId })
-    const data = event.data as BordEventData
-    expect(data.changes).toEqual({
+    expect(event).toMatchObject({ type: "issue.updated", actorUserId: bob.id, projectId: issue.projectId })
+    expect((event.data as BordEventData).changes).toEqual({
       title: { from: "Search is slow", to: "Search is slow on big projects" },
       state: { from: "backlog", to: "in_progress" },
       priority: { from: "none", to: "high" },
@@ -86,21 +106,26 @@ describe("updateIssue", () => {
     })
   })
 
-  it("posts and appends nothing for an edit that changes nothing", async () => {
+  it("writes history and appends nothing for an edit that changes nothing", async () => {
     const issue = await api.as(alice).issues.create({ project: "UPD", title: "No-op", priority: "low" })
     const before = await lastEvent(issue.id)
+    const historyBefore = await history(issue.id)
     const same = await api.as(alice).issues.update(issue.key, { title: "No-op", priority: "low" })
     expect(same.updatedAt).toBe(issue.updatedAt)
     expect((await lastEvent(issue.id)).id).toBe(before.id)
-    expect((await thread(issue.boardThreadId!)).replies).toHaveLength(0)
+    expect(await history(issue.id)).toHaveLength(historyBefore.length)
+    expect((await api.as(alice).comments.list(issue.key)).items).toEqual([])
   })
 
   it("lets agents edit, as 'claude via ronin', but never close an issue", async () => {
     const issue = await api.as(alice).issues.create({ project: "UPD", title: "Agent edits" })
     const claude = api.asAgent(claudeKey)
     expect((await claude.issues.update(issue.key, { state: "in_review" })).state).toBe("in_review")
-    const edit = (await thread(issue.boardThreadId!)).replies.at(-1)!
-    expect(edit.author).toMatchObject({ kind: "agent", name: "claude", via: { name: "ronin" } })
+    const edit = (await history(issue.id)).at(-1)!
+    expect(edit).toMatchObject({
+      kind: "issue_updated",
+      actor: { kind: "agent", agentName: "claude", ownerUsername: "ronin", displayName: "claude via ronin" },
+    })
     expect(await lastEvent(issue.id)).toMatchObject({ actorUserId: ronin.id, actorAgentName: "claude" })
 
     for (const state of ["done", "canceled"] as const) {
@@ -145,7 +170,7 @@ describe("updateIssue", () => {
 })
 
 describe("archiveIssue", () => {
-  it("archives and restores (people only), posting each into the thread", async () => {
+  it("archives and restores (people only), recording each in history", async () => {
     const issue = await api.as(alice).issues.create({ project: "UPD", title: "To archive" })
     await expect(api.asAgent(claudeKey).issues.archive(issue.key)).rejects.toMatchObject({ status: 403 })
 
@@ -157,47 +182,65 @@ describe("archiveIssue", () => {
     expect(archiveEvent).toMatchObject({ type: "issue.archived", actorUserId: bob.id })
     expect((archiveEvent.data as BordEventData).changes?.archivedAt).toMatchObject({ from: null, to: archived.archivedAt })
 
+    const archiveEntry = (await history(issue.id)).at(-1)!
+    expect(archiveEntry).toMatchObject({
+      kind: "issue_updated",
+      actor: { kind: "user", username: "bob" },
+      changes: [{ field: "archivedAt", from: null, to: archived.archivedAt }],
+    })
+    expect(archiveEntry.kind === "issue_updated" ? archiveEntry.note : null).toBeNull()
+
     // Archiving twice is a no-op.
+    const historyCount = (await history(issue.id)).length
     expect((await api.as(bob).issues.archive(issue.key)).archivedAt).toBe(archived.archivedAt)
     expect((await lastEvent(issue.id)).id).toBe(archiveEvent.id)
-
-    let t = await thread(issue.boardThreadId!)
-    expect(t.message.labels).toMatchObject({ "bord.archived": "true" })
-    expect(t.replies.at(-1)!.labels).toMatchObject({ "bord.event": "issue.archived" })
+    expect(await history(issue.id)).toHaveLength(historyCount)
 
     const restored = await api.as(alice).issues.archive(issue.key, { archived: false })
     expect(restored.archivedAt).toBeNull()
     expect(await lastEvent(issue.id)).toMatchObject({ type: "issue.updated", actorUserId: alice.id })
-    t = await thread(issue.boardThreadId!)
-    expect(t.message.labels["bord.archived"]).toBeUndefined()
+    expect((await history(issue.id)).at(-1)).toMatchObject({
+      kind: "issue_updated",
+      actor: { kind: "user", username: "alice" },
+      changes: [{ field: "archivedAt", from: archived.archivedAt, to: null }],
+    })
   })
 })
 
 describe("deleteIssue", () => {
-  it("is admin-only; keeps the thread, marked, and cancels the issue's open tasks", async () => {
+  it("is admin-only; deletes native tasks, keeps history, and hides the deleted issue title", async () => {
     const issue = await api.as(alice).issues.create({ project: "UPD", title: "To delete" })
     const other = await api.as(alice).issues.create({ project: "UPD", title: "Related" })
     await api.as(alice).relations.add(issue.key, { type: "blocks", issue: other.key })
-    const actor = { kind: "user" as const, user: alice }
-    const { task } = await api.board.gateway
-      .as(actor)
-      .tasks.create({ channel: "projects/upd", text: "a task", labels: { "bord.issue": issue.id } })
+    const { task } = await api.as(alice).tasks.create(issue.key, { text: "a task" })
+    const dependent = await api.as(alice).tasks.create(issue.key, { text: "depends on it", needs: [task.id] })
+    expect(await api.db.select().from(taskDependencies).where(eq(taskDependencies.taskId, dependent.task.id))).toHaveLength(1)
 
     await expect(api.as(alice).issues.delete(issue.key)).rejects.toMatchObject({ status: 403 })
     await expect(api.asAgent(claudeKey).issues.delete(issue.key)).rejects.toMatchObject({ status: 403 })
 
+    const historyBefore = await history(issue.id)
+    expect(historyBefore.length).toBeGreaterThan(0)
     expect(await api.as(ronin).issues.delete(issue.key)).toEqual({ ok: true })
     await expect(api.as(ronin).issues.get(issue.key)).rejects.toMatchObject({ status: 404 })
     await expect(api.as(ronin).issues.delete(issue.key)).rejects.toMatchObject({ status: 404 })
     expect(await api.db.select().from(issueRelations).where(eq(issueRelations.fromIssueId, issue.id))).toEqual([])
+    expect(await api.db.select().from(tasks).where(eq(tasks.issueId, issue.id))).toEqual([])
+    expect(await api.db.select().from(taskDependencies).where(eq(taskDependencies.taskId, dependent.task.id))).toEqual([])
+    expect(await api.db.select().from(issues).where(eq(issues.id, issue.id))).toEqual([])
 
-    const t = await thread(issue.boardThreadId!)
-    expect(t.message.labels).toMatchObject({ "bord.deleted": "true" })
-    expect(t.replies.at(-1)).toMatchObject({ labels: { "bord.event": "issue.deleted" } })
-    expect((await thread(task.id)).message.task?.state).toBe("canceled")
+    // Immutable native history survives the hard delete; reads hide the title.
+    const kept = await history(issue.id)
+    expect(kept.length).toBeGreaterThanOrEqual(historyBefore.length)
+    const feed = await api.as(ronin).activity.list({ project: "UPD", limit: 100 })
+    const aboutDeleted = feed.items.filter((entry) => entry.issue?.id === issue.id)
+    expect(aboutDeleted.length).toBeGreaterThan(0)
+    expect(aboutDeleted.every((entry) => entry.issue?.title === null)).toBe(true)
+    expect(JSON.stringify(feed)).not.toContain("To delete")
 
     const event = await lastEvent(issue.id)
-    expect(event).toMatchObject({ type: "issue.deleted", actorUserId: ronin.id, messageId: t.replies.at(-1)!.id })
+    expect(event).toMatchObject({ type: "issue.deleted", actorUserId: ronin.id })
+    expect((event.data as BordEventData).changes).toEqual({ key: { from: issue.key, to: null } })
   })
 })
 

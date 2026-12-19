@@ -17,7 +17,7 @@ export const commands: Command[] = [
   ...inboxCommands,
   {
     path: ["projects"],
-    summary: "Projects and their board channels",
+    summary: "Projects and their project slugs",
   },
   {
     path: ["issues"],

@@ -40,7 +40,7 @@ export const CreateUser = z.object({
 export type CreateUser = z.input<typeof CreateUser>
 
 /**
- * Admin edit. The username is permanent (board handles and mentions use it).
+ * Admin edit. The username is permanent (handles and mentions use it).
  * A change that would leave no active admin (demoting or deactivating the last
  * one) answers 409; admins can't deactivate themselves. Deactivating signs the
  * person out everywhere; reactivating restores their agent keys.

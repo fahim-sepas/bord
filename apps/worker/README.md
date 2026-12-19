@@ -1,42 +1,58 @@
 # bord worker
 
-Background passes over bord's event log and board's feed. `pnpm dev` starts it
-beside the api and web; alone: `pnpm --filter @bord/worker dev`. Each pass is
-idempotent and lives in `src/worker.ts`; `src/main.ts` only loops them.
+Background passes over bord's native event log and task leases. `pnpm dev`
+starts it beside the api and web; alone: `pnpm --filter @bord/worker dev`.
+Each pass is idempotent and lives in `src/worker.ts`; `src/main.ts` only loops
+them.
 
 | Pass | Every | What |
 | --- | --- | --- |
-| `processEvents` | 0.5s | `bord.event_log` → inbox items (`inbox.ts`) and webhook deliveries (`webhooks.ts`) |
-| `deliverWebhooks` | 1s | POST due deliveries, retry with backoff |
-| `watchBoard` | long-poll | board's feed → `task.changed` + derived state for task changes made on board directly |
-| `reconcile` | start, 60s | lapsed leases (see below) |
+| `processEvents` | 0.5s | `bord.event_log` → inbox items (`inbox.ts`) and webhook deliveries (`webhooks.ts`), one bounded batch per consumer |
+| `deliverWebhooks` | 1s | POST due deliveries, retry with backoff, due checks on the database clock |
+| `reconcile` | start, 60s | expire lapsed task leases through the api's `expireLeases(db)` |
 
-It imports the api's board setup and `services/{derived-state,tasks}.ts`
-directly (relative paths) and runs its own board instance on the same database.
-On board it acts as board's own code (`board:client`), for reads and the
-derived-state notes only.
+It imports `services/derived-state.ts` (`recordEvent`) and
+`services/tasks.ts` (`expireLeases`) directly (relative paths) and uses the
+same PostgreSQL database as the api. No separate service or Board package is
+involved.
 
 ## Event log consumers
 
-One cursor per consumer in `bord.worker_cursors` (`inbox`, `webhooks`, and
-`board` for board's feed). Each event is handled and its cursor moved in one
-transaction, so it's handled once. On its very first run a consumer starts at
-the head (no replay of history). Event ids come from a sequence at insert, so
-a later id can be visible before an earlier one commits: a gap younger than
-10s stops the pass until it fills (or proves to be a rollback).
+One cursor per consumer in `bord.worker_cursors` (`inbox`, `webhooks`). A
+consumer pass locks its cursor row, reads one bounded batch after the cursor,
+handles each event and advances the cursor in the same transaction. Multiple
+workers pointing at one database therefore serialize per consumer: no
+duplicate inbox items, no duplicate webhook enqueues, and cursors only move
+forward. On its very first run a consumer starts at the head (no replay of
+history).
+
+Event inserts acquire a shared transaction advisory lock before allocating
+ids (`order_event_log` trigger), so a visible id implies every smaller id has
+committed or rolled back. The reader simply takes `id > cursor` in order; it
+does not wait on gaps. Inbox rows also carry `source_event_id` with a unique
+`(source_event_id, user_id, kind)` index as a second guard against duplicate
+delivery.
 
 ## Inbox
 
 | Event | Item | To |
 | --- | --- | --- |
-| `issue.created` with an assignee | `assigned` | assignee |
+| `issue.created`, `data.changes.assigneeUserId.to` is a user | `assigned` | that assignee |
 | `issue.updated`, `data.changes.assigneeUserId` | `assigned` | the new assignee |
 | `issue.updated`, `data.changes.state` | `state_changed` | assignee and creator |
-| `issue.updated`, `data.changes.needsInput` → true | `needs_input` | assignee, or creator |
+| `issue.updated`, `data.changes.needsInput` → true | `needs_input` (question, with task id) | assignee, or creator |
+| `issue.updated`, `data.changes.needsInput` → false | resolves open question items | — |
 | `comment.created`, `data.mentions` | `mentioned` / `commented` | mentioned users / assignee and creator |
 | `task.changed`, `data.taskState` completed / failed | `task_completed` / `task_failed` | assignee, or creator |
+| `task.changed`, `data.note === "awaiting_approval"` | `needs_input` (approval, with task id) | assignee, or creator |
+| `task.changed` for a task id (other changes) | resolves that task's open `needs_input` items | — |
 
-Never for a person's own action; an agent's action does reach its owner. Each
+Never for a person's own action; an agent's action does reach its owner.
+Assignment recipients come from the event's diff rather than the issue's
+current row, so delayed processing still notifies the originally assigned
+person. `needs_input` items store `taskId` and `requestKind` (`question` or
+`approval`), so answering a question or approving one task only resolves its
+own notice and never clears another task's pending approval. Each inserted
 recipient also gets an `inbox.changed` event.
 
 ## Webhooks
@@ -48,29 +64,13 @@ null). The body is the `BordEvent` JSON. Headers: `x-bord-event`,
 `x-bord-signature-256: sha256=<hex HMAC-SHA256(secret, raw body)>`. A 2xx
 delivers it; anything else retries after 1m, 5m, 30m, 2h, 12h, then
 `failed`. Each attempt's status/error is on the `bord.webhook_deliveries` row.
+Due selection and attempt times use PostgreSQL's clock so hosts with skewed
+clocks agree.
 
-## Derived state: where it runs
+## Lease expiry
 
-The api applies it synchronously after each task operation it proxies
-(deterministic: the response already reflects it). The worker covers what the
-api never sees: task changes made on board directly (`/api/board`, `vb`) and
-board's own events. The api records the task's board version on every
-`task.changed`; the worker skips board events at or below it, and waits 2s
-before acting on an event so the api's transaction has landed. If the api's
-database write fails after board accepted the change, the worker picks it up.
-
-## Board timers after a restart
-
-Without a scheduler, board's timers live in the process that armed them.
-
-- **Scheduled messages**: board re-arms pending sends itself on an instance's
-  first call. The api's board does so on its first request; the worker's board
-  instance does on the worker's first feed read. Two instances arming one send
-  is safe: board sends each once.
-- **Lease expiry**: board does not re-arm lease timers. A lapsed claim is still
-  claimable (each claim checks the clock) and board writes `task.expired` with
-  the next claim; until then the task reads `claimed` on board. bord's Task view
-  shows it `ready`, and the worker's sweep appends one `task.changed`
-  (`boardEvent: "lease.lapsed"`) per lapsed claim. Board has no API to append
-  `task.expired` from outside.
-- **Watcher / sync retries**: bord registers none.
+The api owns task writes and records their events and derived issue state
+synchronously. The worker's `reconcile` pass calls `expireLeases(db)` from the
+api's task service, which releases lapsed claims through the same native path
+and returns how many expired. A lapsed claim is still claimable immediately
+even while the worker is down.

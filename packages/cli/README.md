@@ -96,7 +96,7 @@ bord inbox read <id>… | --all [--unread]
 
 `projects create`, `projects update`, `projects archive` and
 `projects unarchive` are admin-only: the api answers `forbidden` (403) for
-members and agents. Project keys are permanent (issues and the board channel
+members and agents. Project keys are permanent (issues and the project slug
 derive from them); `create` uppercases the key before sending it.
 
 ## The agent loop
@@ -106,7 +106,7 @@ derive from them); `create` uppercases the key before sending it.
 bord issues list --assignee me --state todo
 bord tasks list API-12 --state ready
 
-# 2. Claim a task (a lease; 5 minutes by default)
+# 2. Claim a task (a lease; 15 minutes by default)
 bord tasks claim 1843
 
 # 3. Do the work, renewing if it takes long
@@ -118,7 +118,7 @@ bord tasks block 1843 "Should this land on main or a release branch?"
 bord tasks wait 1843        # blocks until a person answers; prints the answer
 ```
 
-A claim token is a secret shown once by board. The CLI saves it in
+A claim token is a secret shown once by Bord. The CLI saves it in
 `$BORD_CLAIMS_FILE`, or `$XDG_STATE_HOME/bord/claims.json`
 (`~/.local/state/bord/claims.json` by default), with mode `0600`, keyed by API
 URL and actor. Follow-up commands reuse it automatically. If you move the token

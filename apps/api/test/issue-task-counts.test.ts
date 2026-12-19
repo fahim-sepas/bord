@@ -1,6 +1,6 @@
-import { projects } from "@bord/db"
-import { inArray } from "drizzle-orm"
-import { afterAll, beforeAll, describe, expect, it, vi } from "vitest"
+import { projects, tasks } from "@bord/db"
+import { eq, inArray } from "drizzle-orm"
+import { afterAll, beforeAll, describe, expect, it } from "vitest"
 import { startApi, type TestApi } from "./harness.ts"
 
 let api: TestApi
@@ -45,7 +45,7 @@ describe("issue taskCounts", () => {
     expect(list.items.find((item) => item.id === issue.id)?.taskCounts).toEqual(expected)
   })
 
-  it("counts blocked tasks and groups every issue in a channel from one read", async () => {
+  it("counts blocked tasks and groups every issue in a project from one read", async () => {
     const issue = await api.as(alice).issues.create({ project: "CNT", title: "Blocked work", state: "todo" })
     const { task } = await api.as(alice).tasks.create(issue.key, { text: "Needs an answer" })
     const claim = await api.as(alice).tasks.claim(task.id, {})
@@ -63,24 +63,26 @@ describe("issue taskCounts", () => {
     ])
   })
 
-  it("returns null counts instead of failing the list when board is unavailable", async () => {
-    const issue = await api.as(alice).issues.create({ project: "CNT", title: "Board down" })
-    const spy = vi.spyOn(api.board.gateway, "as").mockReturnValue({
-      tasks: {
-        list: async () => {
-          throw new Error("board is down")
-        },
-      },
-    } as never)
-    const quiet = vi.spyOn(console, "error").mockImplementation(() => {})
-    try {
-      const list = await api.as(alice).issues.list({ project: ["CNT"] })
-      expect(list.items.length).toBeGreaterThan(0)
-      expect(list.items.every((item) => item.taskCounts === null)).toBe(true)
-      expect((await api.as(alice).issues.get(issue.key)).taskCounts).toBeNull()
-    } finally {
-      quiet.mockRestore()
-      spy.mockRestore()
-    }
+  it("derives counts from native task rows, treating a lapsed claim as ready", async () => {
+    const issue = await api.as(alice).issues.create({ project: "CNT", title: "Lapsed claim", state: "todo" })
+    const other = await api.as(alice).issues.create({ project: "CNT", title: "No tasks" })
+    const { task } = await api.as(alice).tasks.create(issue.key, { text: "Slow work" })
+    const claim = await api.as(alice).tasks.claim(task.id, { lease: 60 })
+    expect(claim.task.state).toBe("claimed")
+
+    // Expire the claim directly in the native row; no worker sweep runs.
+    await api.db.update(tasks).set({ claimUntil: new Date(Date.now() - 60_000) }).where(eq(tasks.id, task.id))
+    expect((await api.as(alice).issues.get(issue.key)).taskCounts).toEqual({
+      total: 1,
+      completed: 0,
+      blocked: 0,
+      awaitingApproval: 0,
+    })
+    expect((await api.as(alice).issues.get(other.key)).taskCounts).toEqual({
+      total: 0,
+      completed: 0,
+      blocked: 0,
+      awaitingApproval: 0,
+    })
   })
 })

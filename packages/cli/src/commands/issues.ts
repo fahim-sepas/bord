@@ -241,7 +241,7 @@ export const issueCommands: Command[] = [
     path: ["issues", "timeline"],
     summary: "Show an issue's timeline: comments, edits and task changes",
     details: [
-      "The timeline is the issue's board thread merged with its tasks' state\nchanges, oldest first. System entries (derived state, board's own task\nevents) are shown as \"bord\". Use --json for the raw page.",
+      "The timeline is the issue's timeline merged with its tasks' state\nchanges, oldest first. System entries (derived state, automatic task\nevents) are shown as \"bord\". Use --json for the raw page.",
     ],
     positionals: [
       {
@@ -286,7 +286,7 @@ export const issueCommands: Command[] = [
 
   {
     path: ["issues", "create"],
-    summary: "Create an issue and its board thread",
+    summary: "Create an issue and its timeline",
     details: [
       "The project accepts a key (API) or an id. Description is markdown; pass\n--description - to read it from stdin. --label is repeatable.\nAgents may create issues, but cannot move them to done/canceled.",
     ],
@@ -456,7 +456,7 @@ export const issueCommands: Command[] = [
 
   {
     path: ["issues", "comment"],
-    summary: "Comment on an issue (a reply in its board thread)",
+    summary: "Comment on an issue (a reply in its timeline)",
     details: [
       "Comments are the issue's timeline. Pass - as the text (or use --body -)\nto read markdown from stdin.",
     ],

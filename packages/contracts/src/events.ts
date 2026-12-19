@@ -45,12 +45,12 @@ export const BordEventData = z.object({
   cause: z.enum(["derived"]).optional(),
   /** A sentence saying why, for derived changes: "first task claimed". */
   note: z.string().optional(),
-  /** `task.changed`: the task (its root message id on board) and its state after the change. */
+  /** `task.changed`: the task (its root message id) and its state after the change. */
   taskId: BoardMessageId.optional(),
   taskState: TaskState.optional(),
-  /** `task.changed`: board's own event type for the change (`task.claimed`, `task.expired`, …). */
+  /** `task.changed`: transition name for the change (`task.claimed`, `task.expired`, …). */
   boardEvent: z.string().optional(),
-  /** `task.changed`: the task message's board version after the change. */
+  /** `task.changed`: legacy version, if present. */
   boardVersion: z.number().int().optional(),
   /** `agent_key.changed` / `webhook.changed`: which one. */
   agentKeyId: Id.optional(),
@@ -75,7 +75,7 @@ export const BordEvent = z.object({
   actor: ActorRef.nullable(),
   projectId: Id.nullable(),
   issueId: Id.nullable(),
-  /** For comment/task events: the board message concerned. */
+  /** For comment/task events: the message concerned. */
   messageId: BoardMessageId.nullable(),
   /** For `inbox.changed`: whose inbox. Other users never receive it. */
   userId: Id.nullable(),

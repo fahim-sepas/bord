@@ -17,26 +17,32 @@ export async function appendEvent(
   db: Db | Tx,
   event: {
     type: BordEventType
-    actor: Actor | null
+    actor?: Actor | null
+    /** Instead of `actor`, when only the stored columns are known (the worker). */
+    actorColumns?: { userId: string; agentName: string | null } | null
     projectId?: string | null
     issueId?: string | null
     messageId?: string | null
     userId?: string | null
     data?: BordEventData
   }
-) {
-  const who = event.actor ? actorColumns(event.actor) : null
-  await db.insert(eventLog).values({
-    type: event.type,
-    actorUserId: who?.userId ?? null,
-    actorAgentName: who?.agentName ?? null,
-    projectId: event.projectId ?? null,
-    issueId: event.issueId ?? null,
-    messageId: event.messageId ?? null,
-    userId: event.userId ?? null,
-    data: event.data ?? {},
-  })
+): Promise<number> {
+  const who = event.actor ? actorColumns(event.actor) : (event.actorColumns ?? null)
+  const [row] = await db
+    .insert(eventLog)
+    .values({
+      type: event.type,
+      actorUserId: who?.userId ?? null,
+      actorAgentName: who?.agentName ?? null,
+      projectId: event.projectId ?? null,
+      issueId: event.issueId ?? null,
+      messageId: event.messageId ?? null,
+      userId: event.userId ?? null,
+      data: event.data ?? {},
+    })
+    .returning({ id: eventLog.id })
   await db.execute(sql`select pg_notify(${EVENTS_CHANNEL}, '')`)
+  return row!.id
 }
 
 /** event_log rows → BordEvents, resolving actors in one query. */

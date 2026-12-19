@@ -1,4 +1,5 @@
 // The bord MCP server: issue and task tools over stdio, acting as an agent key.
+import { DEFAULT_LEASE_SECONDS } from "@bord/contracts"
 import type {
   InboxListQuery,
   TaskWait,
@@ -550,7 +551,7 @@ export function createBordMcpServer(options: BordMcpServerOptions): McpServer {
     {
       title: "Claim a task",
       description:
-        "Claim a ready task and receive a lease plus a secret claim token. Keep the token — renew, release, complete, fail and block all need it. Leases expire (about 5 minutes): renew before expiry while you work. If the task is not ready or someone else holds it, the API refuses; do not start work you did not claim.",
+        `Claim a ready task and receive a lease plus a secret claim token. Keep the token — renew, release, complete, fail and block all need it. Leases expire (about ${DEFAULT_LEASE_SECONDS / 60} minutes): renew before expiry while you work. If the task is not ready or someone else holds it, the API refuses; do not start work you did not claim.`,
       inputSchema: {
         task: z.string().min(1).describe("Task id (the task thread's root message id)."),
         lease: z
@@ -559,7 +560,7 @@ export function createBordMcpServer(options: BordMcpServerOptions): McpServer {
           .min(30)
           .max(3600)
           .optional()
-          .describe("Lease seconds, 30–3600. Default is board's (5 minutes)."),
+          .describe(`Lease seconds, 30–3600. Default is ${DEFAULT_LEASE_SECONDS} seconds.`),
       },
     },
     ({ task, lease }) =>

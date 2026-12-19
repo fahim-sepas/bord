@@ -34,5 +34,5 @@ export async function textOrStdin(
 export function isClaimRace(error: unknown): boolean {
   if (typeof error !== "object" || error === null) return false
   const candidate = error as Partial<BordApiError>
-  return candidate.code === "conflict" || candidate.code === "board_error"
+  return candidate.code === "conflict"
 }

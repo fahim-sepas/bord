@@ -2,14 +2,14 @@ import { z } from "zod"
 import { ActorRef } from "./actors.ts"
 import { BoardMessageId, PageQuery, Timestamp } from "./common.ts"
 
-/** A comment is a reply in the issue's board thread. */
+/** A comment is a reply in the issue's thread. */
 export const Comment = z.object({
   id: BoardMessageId,
   /** Markdown. */
   body: z.string(),
-  /** Null when the author isn't one of ours (board's own code, a sync). */
+  /** Null when the author isn't one of ours. */
   author: ActorRef.nullable(),
-  /** Board's display for the author: "claude via ronin". Always set. */
+  /** Display for the author: "claude via ronin". Always set. */
   authorDisplay: z.string(),
   createdAt: Timestamp,
   editedAt: Timestamp.nullable(),

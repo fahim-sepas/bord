@@ -1,5 +1,5 @@
-import { projects, users } from "@bord/db"
-import { inArray } from "drizzle-orm"
+import { projects, tasks, users } from "@bord/db"
+import { eq, inArray } from "drizzle-orm"
 import { afterAll, beforeAll, describe, expect, it } from "vitest"
 import { startApi, type TestApi } from "./harness.ts"
 
@@ -36,6 +36,8 @@ describe("approvals", () => {
     const issue = await api.as(person).issues.create({ project: "APR", title: "Gated work", state: "todo" })
     const { task } = await agent().tasks.create(issue.id, { text: "Do the gated thing" })
     expect(task).toMatchObject({ state: "blocked", awaitingApproval: true })
+    const [row] = await api.db.select().from(tasks).where(eq(tasks.id, task.id))
+    expect(row).toMatchObject({ state: "blocked", blockedKind: "approval", claimActor: null, claimUntil: null, tokenHash: null })
 
     const listed = await api.as(person).approvals.list()
     expect(listed.items).toEqual([
@@ -67,12 +69,18 @@ describe("approvals", () => {
     expect((await api.as(person).approvals.list()).items.map((i) => i.task.id)).toContain(approved.id)
     expect((await api.as(person).tasks.approve(approved.id)).state).toBe("ready")
     expect((await api.as(person).approvals.list()).items.map((i) => i.task.id)).not.toContain(approved.id)
+    const [approvedRow] = await api.db.select().from(tasks).where(eq(tasks.id, approved.id))
+    expect(approvedRow).toMatchObject({ state: "ready", blockedKind: null, blockedReason: null, epoch: 0 })
+    const timeline = await api.as(person).timeline.get(approvedIssue.key)
+    expect(timeline.items.some((entry) => entry.kind === "task_event" && entry.taskId === approved.id && entry.state === "ready")).toBe(true)
 
     const canceledIssue = await api.as(person).issues.create({ project: "APR", title: "Cancel me" })
     const canceled = (await agent().tasks.create(canceledIssue.id, { text: "hold then cancel" })).task
     expect((await api.as(person).approvals.list()).items.map((i) => i.task.id)).toContain(canceled.id)
     expect((await api.as(person).tasks.cancel(canceled.id, { reason: "not needed" })).state).toBe("canceled")
     expect((await api.as(person).approvals.list()).items.map((i) => i.task.id)).not.toContain(canceled.id)
+    const [canceledRow] = await api.db.select().from(tasks).where(eq(tasks.id, canceled.id))
+    expect(canceledRow).toMatchObject({ state: "canceled", reason: "not needed", blockedKind: null })
   })
 
   it("leaves out an archived project's tasks, even when asked for it", async () => {

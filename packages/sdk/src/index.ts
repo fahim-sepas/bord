@@ -18,6 +18,8 @@ export function createBordClient(options: BordClientOptions = {}) {
     request,
 
     // ── meta ────────────────────────────────────────────────────────────────
+    downloadAttachment: (attachment: string, init?: BordRequestInit) =>
+      request("downloadAttachment", { params: { attachment } }, init),
     health: (init?: BordRequestInit) => request("health", {}, init),
     me: (init?: BordRequestInit) => request("me", {}, init),
     auth: {
@@ -188,6 +190,8 @@ export function createBordClient(options: BordClientOptions = {}) {
         body: RouteBody<"cancelTask">,
         init?: BordRequestInit
       ) => request("cancelTask", { params: { task }, body }, init),
+      reopen: (task: string, body: RouteBody<"reopenTask"> = {}, init?: BordRequestInit) =>
+        request("reopenTask", { params: { task }, body }, init),
       approve: (task: string, init?: BordRequestInit) =>
         request("approveTask", { params: { task }, body: {} }, init),
     },
@@ -270,6 +274,7 @@ export type BordClient = ReturnType<typeof createBordClient>
  */
 const covered = {
   health: true,
+  downloadAttachment: true,
   authConfig: true,
   me: true,
   devLogin: true,
@@ -306,6 +311,7 @@ const covered = {
   unblockTask: true,
   waitTask: true,
   cancelTask: true,
+  reopenTask: true,
   approveTask: true,
   listSavedViews: true,
   createSavedView: true,

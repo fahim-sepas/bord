@@ -5,11 +5,8 @@ import { BoardMessageId, Id, PageQuery, queryList, Timestamp } from "./common.ts
 import { IssueKey, Label } from "./issues.ts"
 import { ProjectKey, ProjectRef } from "./projects.ts"
 
-/**
- * Tasks live in board, not in our tables: a task is a board thread in the
- * project's channel, labelled `bord.issue=<issue id>`. These routes proxy
- * board's task operations and act as the caller (person, or agent via person).
- */
+export const DEFAULT_LEASE_SECONDS = 900
+
 export const TaskState = z.enum([
   "waiting",
   "ready",
@@ -25,24 +22,24 @@ export type TaskState = z.infer<typeof TaskState>
 export const TASK_ISSUE_LABEL = "bord.issue"
 
 export const Task = z.object({
-  /** The task's root message id on board. */
+  /** The task's root message id. */
   id: BoardMessageId,
   issueId: Id,
   /** Markdown: instructions for whoever claims it. */
   text: z.string(),
   state: TaskState,
   labels: z.array(Label),
-  /** Who made it. Null if board's author isn't one of ours. */
+  /** Who made it. Null if the imported author isn't one of ours. */
   createdBy: ActorRef.nullable(),
   /** Who last acted on it (claimer, blocker, finisher, or creator). */
   lastActor: ActorRef.nullable().optional(),
-  /** The one actor that may claim it (board actor id), or null for anyone. */
+  /** The one actor that may claim it (public actor id), or null for anyone. */
   assignedTo: z.string().nullable(),
   /** Task ids it waits for. */
   needs: z.array(BoardMessageId),
   claim: z
     .object({
-      /** Board actor id of the holder; `claimedBy` resolves it. */
+      /** Public actor id of the holder; `claimedBy` resolves it. */
       actor: z.string(),
       claimedBy: ActorRef.nullable(),
       until: Timestamp,
@@ -74,7 +71,7 @@ export const CreateTask = z.object({
   labels: z.array(Label).max(20).default([]),
   /** Task ids (of this issue) it waits for. */
   needs: z.array(BoardMessageId).max(20).default([]),
-  /** Board actor id of the one actor that may claim it. */
+  /** Public actor id of the one actor that may claim it. */
   assignedTo: z.string().nullable().default(null),
   /** Claim it in the same write (returns the claim). */
   claim: z.boolean().default(false),

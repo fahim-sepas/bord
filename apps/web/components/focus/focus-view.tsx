@@ -179,21 +179,6 @@ function useAfterGPrefix(windowMs = 1200) {
   return React.useCallback(() => Date.now() - lastGAt.current < windowMs, [windowMs])
 }
 
-function buildRetryText(originalText: string, reason: string | null, guidance: string): string {
-  const trimmed = guidance.trim()
-  if (!trimmed) return originalText.slice(0, MAX_TASK_TEXT)
-  const reasonText = (reason ?? "unknown").slice(0, 500)
-  const suffix = `\n\n---\n**Retry guidance (previous attempt failed: ${reasonText}):**\n${trimmed}`
-  if (originalText.length + suffix.length <= MAX_TASK_TEXT) {
-    return `${originalText}${suffix}`
-  }
-  if (suffix.length >= MAX_TASK_TEXT) {
-    return suffix.slice(0, MAX_TASK_TEXT).trim()
-  }
-  const available = MAX_TASK_TEXT - suffix.length - 1
-  return `${originalText.slice(0, Math.max(0, available))}…${suffix}`
-}
-
 function firstLine(text: string) {
   return text.split("\n")[0]?.trim() || text.trim()
 }
@@ -643,7 +628,6 @@ function DecisionWorkbench({
           <FailedWorkbench
             item={item}
             task={item.task}
-            issueTasks={tasksQuery.data ?? []}
             onResolved={onResolved}
           />
         ) : null}
@@ -1082,12 +1066,10 @@ function ReviewWorkbench({
 function FailedWorkbench({
   item,
   task,
-  issueTasks,
   onResolved,
 }: {
   item: PulseAttentionItem
   task: Task
-  issueTasks: Task[]
   onResolved: () => void
 }) {
   const client = useQueryClient()
@@ -1108,16 +1090,8 @@ function FailedWorkbench({
     if (busy) return
     setBusy("retry")
     try {
-      const text = buildRetryText(task.text, task.reason, guidance)
-      const canceledIds = new Set(
-        issueTasks.filter((t) => t.state === "canceled").map((t) => t.id)
-      )
-      const validNeeds = task.needs.filter((id) => !canceledIds.has(id))
-      const created = await api.tasks.create(item.issue.key, { text, needs: validNeeds })
-      await api.tasks.cancel(task.id, {
-        reason: `Re-queued as task #${created.task.id}`,
-      })
-      toast.success(`Re-queued fresh task on ${item.issue.key}`)
+      await api.tasks.reopen(task.id, { guidance: guidance.trim() || undefined })
+      toast.success(`Reopened task on ${item.issue.key}`)
       invalidate()
       onResolved()
     } catch (error) {
@@ -1182,7 +1156,7 @@ function FailedWorkbench({
           </Button>
           <Button type="submit" size="sm" disabled={busy !== null}>
             {busy === "retry" ? <Spinner className="size-3.5" /> : <ArrowClockwiseIcon />}
-            Re-queue as fresh task
+            Retry task
           </Button>
         </div>
       </form>

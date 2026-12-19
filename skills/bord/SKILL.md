@@ -21,7 +21,7 @@ commands. Never invent work on an issue you have not read.
   `waiting`, `ready`, `claimed`, `blocked`, `completed`, `failed`, `canceled`.
   - A task is claimable when it is `ready`: no unfinished `needs` dependencies, and any
     project approval gate is satisfied.
-  - **A claim is a lease.** It expires (about five minutes by default), so renew it while you
+  - **A claim is a lease.** It expires (15 minutes by default), so renew it while you
     work. If it expires, the task can be claimed by someone else; your token stops working.
   - Completing a task requires a result note. Failing requires a reason. Blocking requires a
     question.

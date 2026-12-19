@@ -1,4 +1,4 @@
-/** Applies bord's drizzle migrations (schema `bord`). Board's own tables are migrated by apps/api. */
+/** Applies the Bord schema and data migrations. */
 import { fileURLToPath } from "node:url"
 import { migrate } from "drizzle-orm/postgres-js/migrator"
 import { createDb } from "./client.ts"

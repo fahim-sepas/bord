@@ -112,7 +112,7 @@ export function DueChip({ issue }: { issue: Issue }) {
 
 /**
  * Compact task progress: a small bar and `completed/total`, nothing when the
- * issue has no tasks (or board was unavailable). Blocked tasks tint it amber.
+ * issue has no tasks. Blocked tasks tint it amber.
  */
 export function TaskProgress({
   counts,

@@ -1,11 +1,4 @@
-/**
- * bord's own tables. They live in the Postgres schema `bord`; `@vercel/board`
- * keeps its tables (a2_*, board_*) in `public` of the same database and owns
- * them (see apps/api/src/board). Tasks, comments and timelines are board's:
- * nothing here duplicates them.
- *
- * Enum values mirror @bord/contracts; a test in apps/api checks they agree.
- */
+import type { ActorRef, ActivityEntry, TaskState } from "@bord/contracts"
 import { sql } from "drizzle-orm"
 import {
   bigint,
@@ -30,7 +23,10 @@ export const bord = pgSchema("bord")
 
 const tsvector = customType<{ data: string }>({ dataType: () => "tsvector" })
 
-const id = () => uuid("id").primaryKey().$defaultFn(() => uuidv7())
+const id = () =>
+  uuid("id")
+    .primaryKey()
+    .$defaultFn(() => uuidv7())
 const createdAt = () => timestamp("created_at", { withTimezone: true }).notNull().defaultNow()
 const updatedAt = () =>
   timestamp("updated_at", { withTimezone: true })
@@ -147,7 +143,7 @@ export const projects = bord.table("projects", {
   name: text("name").notNull(),
   description: text("description").notNull().default(""),
   requireAgentTaskApproval: boolean("require_agent_task_approval").notNull().default(false),
-  /** `projects/<key lowercased>`: board channels are lowercase. */
+  /** `projects/<key lowercased>`: stable lowercase channel slug. */
   boardChannel: text("board_channel").notNull().unique(),
   /** Last issue number handed out; bumped with UPDATE … RETURNING. */
   issueSeq: integer("issue_seq").notNull().default(0),
@@ -190,7 +186,10 @@ export const issues = bord.table(
     priority: priorityEnum("priority").notNull().default("none"),
     assigneeUserId: uuid("assignee_user_id").references(() => users.id, { onDelete: "set null" }),
     /** `key=value` strings. */
-    labels: text("labels").array().notNull().default(sql`'{}'::text[]`),
+    labels: text("labels")
+      .array()
+      .notNull()
+      .default(sql`'{}'::text[]`),
     dueDate: date("due_date", { mode: "string" }),
     estimate: smallint("estimate"),
     /** Derived by the worker from the issue's tasks (a task blocked on a question). */
@@ -201,7 +200,7 @@ export const issues = bord.table(
      * bytewise: the column is `COLLATE "C"` (migration 0005).
      */
     rank: text("rank").notNull(),
-    /** Root of the issue's thread on board. Set in the same transaction that creates the issue. */
+    /** Public timeline root ID retained for existing clients. */
     boardThreadId: text("board_thread_id").unique(),
     /** The human accountable: the caller, or the owner of the caller's agent key. */
     createdByUserId: uuid("created_by_user_id")
@@ -280,6 +279,9 @@ export const inboxItems = bord.table(
     userId: uuid("user_id")
       .notNull()
       .references(() => users.id, { onDelete: "cascade" }),
+    sourceEventId: bigint("source_event_id", { mode: "number" }),
+    taskId: text("task_id"),
+    requestKind: text("request_kind"),
     kind: inboxKindEnum("kind").notNull(),
     issueId: uuid("issue_id")
       .notNull()
@@ -290,7 +292,10 @@ export const inboxItems = bord.table(
     createdAt: createdAt(),
     readAt: timestamp("read_at", { withTimezone: true }),
   },
-  (t) => [index("inbox_items_user_created").on(t.userId, t.createdAt)]
+  (t) => [
+    index("inbox_items_user_created").on(t.userId, t.createdAt),
+    uniqueIndex("inbox_event_recipient").on(t.sourceEventId, t.userId, t.kind),
+  ]
 )
 
 /** Outgoing webhooks. Schema only in the foundation; delivery is the worker's. */
@@ -299,7 +304,10 @@ export const webhooks = bord.table("webhooks", {
   url: text("url").notNull(),
   secret: text("secret").notNull(),
   /** BordEventType values; empty means all. */
-  events: text("events").array().notNull().default(sql`'{}'::text[]`),
+  events: text("events")
+    .array()
+    .notNull()
+    .default(sql`'{}'::text[]`),
   projectId: uuid("project_id").references(() => projects.id, { onDelete: "cascade" }),
   active: boolean("active").notNull().default(true),
   createdAt: createdAt(),
@@ -327,12 +335,11 @@ export const eventLog = bord.table(
     data: jsonb("data").notNull().default({}),
     at: timestamp("at", { withTimezone: true }).notNull().defaultNow(),
   },
-  (t) => [index("event_log_issue").on(t.issueId)]
+  (t) => [index("event_log_issue").on(t.issueId, t.id)]
 )
 
 /**
- * Where each worker consumer has read up to: `event_log` (an event id) and
- * `board` (a board event cursor). One row per consumer.
+ * Durable per-consumer positions and one-time migration progress.
  */
 export const workerCursors = bord.table("worker_cursors", {
   name: text("name").primaryKey(),
@@ -383,3 +390,139 @@ export type InboxItemRow = typeof inboxItems.$inferSelect
 export type WebhookRow = typeof webhooks.$inferSelect
 export type EventLogRow = typeof eventLog.$inferSelect
 export type WebhookDeliveryRow = typeof webhookDeliveries.$inferSelect
+
+// Imported decimal IDs and new IDs share one namespace across native resources.
+export const messageIdSequence = bord.sequence("message_id_seq")
+const messageId = () =>
+  text("id")
+    .primaryKey()
+    .default(sql`nextval('bord.message_id_seq')::text`)
+
+export const tasks = bord.table(
+  "tasks",
+  {
+    id: messageId(),
+    issueId: uuid("issue_id")
+      .notNull()
+      .references(() => issues.id, { onDelete: "cascade" }),
+    text: text("text").notNull(),
+    state: text("state").$type<TaskState>().notNull(),
+    labels: text("labels")
+      .array()
+      .notNull()
+      .default(sql`'{}'::text[]`),
+    createdBy: jsonb("created_by").$type<ActorRef>(),
+    lastActor: jsonb("last_actor").$type<ActorRef>(),
+    assignedTo: text("assigned_to"),
+    claimActor: jsonb("claim_actor").$type<ActorRef>(),
+    claimUntil: timestamp("claim_until", { withTimezone: true }),
+    epoch: integer("epoch").notNull().default(0),
+    tokenHash: text("token_hash"),
+    blockedKind: text("blocked_kind"),
+    blockedReason: text("blocked_reason"),
+    result: text("result"),
+    reason: text("reason"),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (t) => [
+    index("tasks_issue_state").on(t.issueId, t.state),
+    index("tasks_issue_page").on(t.issueId, t.createdAt, sql`(${t.id}::numeric)`),
+    index("tasks_expiration")
+      .on(t.claimUntil)
+      .where(sql`${t.state} = 'claimed'`),
+    index("tasks_approvals")
+      .on(t.createdAt, t.id)
+      .where(sql`${t.blockedKind} = 'approval'`),
+    check("tasks_state", sql`${t.state} IN ('waiting','ready','claimed','blocked','completed','failed','canceled')`),
+    check(
+      "tasks_proof",
+      sql`CASE WHEN ${t.state} = 'claimed'
+    THEN ${t.claimActor} IS NOT NULL AND ${t.claimUntil} IS NOT NULL AND ${t.tokenHash} IS NOT NULL
+    ELSE ${t.claimActor} IS NULL AND ${t.claimUntil} IS NULL AND ${t.tokenHash} IS NULL END`
+    ),
+  ]
+)
+export type TaskRow = typeof tasks.$inferSelect
+
+export const taskDependencies = bord.table(
+  "task_dependencies",
+  {
+    taskId: text("task_id")
+      .notNull()
+      .references(() => tasks.id, { onDelete: "cascade" }),
+    needsId: text("needs_id")
+      .notNull()
+      .references(() => tasks.id, { onDelete: "cascade" }),
+    position: integer("position").notNull().default(0),
+  },
+  (t) => [
+    uniqueIndex("task_dependencies_pair").on(t.taskId, t.needsId),
+    index("task_dependents").on(t.needsId),
+    check("task_dependency_not_self", sql`${t.taskId} <> ${t.needsId}`),
+  ]
+)
+
+// Historical references remain readable after deleting the corresponding issue.
+export const messages = bord.table(
+  "messages",
+  {
+    id: messageId(),
+    projectId: uuid("project_id")
+      .notNull()
+      .references(() => projects.id, { onDelete: "cascade" }),
+    issueId: uuid("issue_id"),
+    taskId: text("task_id"),
+    parentId: text("parent_id"),
+    body: text("body").notNull(),
+    author: jsonb("author").$type<ActorRef>(),
+    authorDisplay: text("author_display").notNull(),
+    createdAt: createdAt(),
+    editedAt: timestamp("edited_at", { withTimezone: true }),
+    deleted: boolean("deleted").notNull().default(false),
+  },
+  (t) => [
+    index("messages_issue_thread").on(t.issueId, t.taskId, sql`(${t.id}::numeric)`),
+    index("messages_task")
+      .on(t.taskId, sql`(${t.id}::numeric)`)
+      .where(sql`${t.taskId} is not null`),
+  ]
+)
+export type MessageRow = typeof messages.$inferSelect
+
+export const attachments = bord.table(
+  "attachments",
+  {
+    id: text("id").primaryKey(),
+    messageId: text("message_id").notNull(),
+    name: text("name").notNull(),
+    contentType: text("content_type").notNull(),
+    size: bigint("size", { mode: "number" }).notNull(),
+    objectKey: text("object_key").notNull(),
+  },
+  (t) => [index("attachments_message").on(t.messageId)]
+)
+
+export const activity = bord.table(
+  "activity",
+  {
+    position: bigserial("position", { mode: "number" }).primaryKey(),
+    projectId: uuid("project_id")
+      .notNull()
+      .references(() => projects.id, { onDelete: "cascade" }),
+    issueId: uuid("issue_id"),
+    taskId: text("task_id"),
+    entry: jsonb("entry").$type<ActivityEntry>().notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [index("activity_issue").on(t.issueId, t.position), index("activity_project").on(t.projectId, t.position)]
+)
+export type ActivityRow = typeof activity.$inferSelect
+
+/** Only digests and public IDs are kept. Never persist a reply carrying a claim secret. */
+export const createRequests = bord.table("create_requests", {
+  key: text("key").primaryKey(),
+  fingerprint: text("fingerprint").notNull(),
+  resourceId: text("resource_id").notNull(),
+  createdAt: createdAt(),
+})

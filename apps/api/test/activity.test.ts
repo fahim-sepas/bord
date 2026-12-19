@@ -1,5 +1,5 @@
-import type { ActivityEntry, Issue } from "@bord/contracts"
-import type { UserRow } from "@bord/db"
+import { type ActivityEntry, boardActorId, type Issue } from "@bord/contracts"
+import { activity, messages, type UserRow } from "@bord/db"
 import { afterAll, beforeAll, describe, expect, it } from "vitest"
 import { startApi, type TestApi } from "./harness.ts"
 
@@ -10,16 +10,79 @@ let claudeKey: string
 let elsewhereKey: string
 let issue: Issue
 let taskId: string
+let act: { id: string; key: string }
 
-/** Posts on board directly, as `vb` would: bord's api never sees it. */
-async function boardPost(user: UserRow, body: Record<string, unknown>) {
-  const res = await api.request("/api/board/messages", {
-    method: "POST",
-    headers: { "x-bord-user": user.id, "content-type": "application/json" },
-    body: JSON.stringify(body),
+function userActor(user: UserRow) {
+  return {
+    kind: "user" as const,
+    userId: user.id,
+    username: user.username,
+    displayName: user.displayName,
+    boardActorId: boardActorId(user.id),
+  }
+}
+
+/**
+ * Historical standalone post, like those imported from Board's public channels.
+ * There is no Bord API for posting outside an issue or task, so fixtures write
+ * the native message and its immutable activity snapshot directly.
+ */
+async function insertChannelMessage(
+  user: UserRow,
+  opts: {
+    project: { id: string; key: string }
+    body: string
+    issue?: { id: string; key: string; title: string | null } | null
+    task?: { id: string; title: string } | null
+    parentId?: string | null
+    at?: Date
+  }
+) {
+  const at = (opts.at ?? new Date()).toISOString()
+  const author = userActor(user)
+  const issue = opts.issue ?? null
+  const task = opts.task ?? null
+  const [row] = await api.db
+    .insert(messages)
+    .values({
+      projectId: opts.project.id,
+      issueId: issue?.id ?? null,
+      taskId: task?.id ?? null,
+      parentId: opts.parentId ?? null,
+      body: opts.body,
+      author,
+      authorDisplay: user.displayName,
+      createdAt: new Date(at),
+      editedAt: null,
+      deleted: false,
+    })
+    .returning({ id: messages.id })
+  const id = row!.id
+  const entry: ActivityEntry = {
+    id,
+    at,
+    project: opts.project,
+    issue: issue ? { id: issue.id, key: issue.key, title: issue.title } : null,
+    kind: "message",
+    thread: task ? "task" : issue ? "issue" : "channel",
+    task,
+    message: {
+      id,
+      body: opts.body,
+      author,
+      authorDisplay: user.displayName,
+      createdAt: at,
+      editedAt: null,
+    },
+  }
+  await api.db.insert(activity).values({
+    projectId: opts.project.id,
+    issueId: issue?.id ?? null,
+    taskId: task?.id ?? null,
+    entry,
+    createdAt: new Date(at),
   })
-  expect(res.status).toBeLessThan(300)
-  return ((await res.json()) as { message: { id: string } }).message
+  return { id }
 }
 
 function summary(entry: ActivityEntry) {
@@ -32,7 +95,7 @@ beforeAll(async () => {
   ronin = await api.user("ronin", "admin")
   alice = await api.user("alice")
   claudeKey = await api.agentKey(ronin, "claude")
-  await api.as(ronin).projects.create({ key: "ACT", name: "Activity" })
+  act = await api.as(ronin).projects.create({ key: "ACT", name: "Activity" })
   const other = await api.as(ronin).projects.create({ key: "ACX", name: "Elsewhere" })
   elsewhereKey = await api.agentKey(ronin, "elsewhere", other.id)
 
@@ -42,9 +105,16 @@ beforeAll(async () => {
   const { task } = await api.as(alice).tasks.create(issue.key, { text: "Write the patch\n\nmore detail" })
   taskId = task.id
   const claim = await api.asAgent(claudeKey).tasks.claim(task.id)
-  await boardPost(alice, { re: task.id, text: "Remember the edge case" })
-  await api.asAgent(claudeKey).tasks.complete(task.id, { epoch: claim.epoch, token: claim.token, result: "Patched in abc123" })
-  await boardPost(alice, { channel: "projects/act", text: "Standup in 5" })
+  await insertChannelMessage(alice, {
+    project: act,
+    body: "Remember the edge case",
+    issue: { id: issue.id, key: issue.key, title: issue.title },
+    task: { id: task.id, title: "Write the patch" },
+  })
+  await api
+    .asAgent(claudeKey)
+    .tasks.complete(task.id, { epoch: claim.epoch, token: claim.token, result: "Patched in abc123" })
+  await insertChannelMessage(alice, { project: act, body: "Standup in 5" })
 })
 
 afterAll(async () => {
@@ -52,7 +122,7 @@ afterAll(async () => {
 })
 
 describe("activity", () => {
-  it("reads board's feed newest first, with people, issues, tasks and edits resolved", async () => {
+  it("reads native history newest first, with people, issues, tasks and edits resolved", async () => {
     const page = await api.as(ronin).activity.list({ project: "ACT" })
     expect(page.cursor).toBeTruthy()
     const items = page.items
@@ -71,7 +141,13 @@ describe("activity", () => {
     for (let i = 1; i < items.length; i++) expect(items[i - 1]!.at >= items[i]!.at).toBe(true)
 
     const [channelPost, , completed, taskReply, , , , comment, edit, created] = items
-    expect(channelPost).toMatchObject({ kind: "message", thread: "channel", task: null, issue: null, project: { key: "ACT" } })
+    expect(channelPost).toMatchObject({
+      kind: "message",
+      thread: "channel",
+      task: null,
+      issue: null,
+      project: { key: "ACT" },
+    })
     expect(taskReply).toMatchObject({
       kind: "message",
       thread: "task",
@@ -103,14 +179,19 @@ describe("activity", () => {
     expect(empty.items).toEqual([])
 
     await api.asAgent(claudeKey).comments.create(issue.key, { body: "Done, please review" })
-    await boardPost(alice, { re: taskId, text: "Thanks!" })
+    await insertChannelMessage(alice, {
+      project: act,
+      body: "Thanks!",
+      issue: { id: issue.id, key: issue.key, title: issue.title },
+      task: { id: taskId, title: "Write the patch" },
+    })
     const next = await api.as(ronin).activity.list({ project: "ACT", after: cursor })
     expect(next.items.map(summary)).toEqual(["message by alice", "message by claude via ronin"])
     expect(next.items[0]).toMatchObject({ thread: "task", task: { id: taskId } })
     expect(next.cursor).not.toBe(cursor)
     expect(next.more).toBe(false)
 
-    // Read forward, a new task's root post comes before its task.created: one entry, not two.
+    // A new task is one history entry, not a root post plus task.created.
     const { task } = await api.asAgent(claudeKey).tasks.create(issue.key, { text: "Follow-up" })
     const created = await api.as(ronin).activity.list({ project: "ACT", after: next.cursor })
     expect(created.items.map(summary)).toEqual(["task_event:task.created by claude via ronin"])
@@ -119,38 +200,37 @@ describe("activity", () => {
     await expect(api.as(ronin).activity.list({ after: "garbage" })).rejects.toMatchObject({ status: 400 })
   })
 
-  it("calls a reply under a plain post a channel message, not a task reply", async () => {
+  it("keeps a reply under a historical standalone post a channel message, not a task reply", async () => {
     const { cursor } = await api.as(ronin).activity.list({ project: "ACT" })
-    const post = await boardPost(alice, { channel: "projects/act", text: "Lunch?" })
-    await boardPost(ronin, { re: post.id, text: "Yes" })
+    const post = await insertChannelMessage(alice, { project: act, body: "Lunch?" })
+    await insertChannelMessage(ronin, { project: act, body: "Yes", parentId: post.id })
     const page = await api.as(ronin).activity.list({ project: "ACT", after: cursor })
     expect(page.items[0]).toMatchObject({ kind: "message", thread: "channel", task: null, issue: null })
   })
 
-  it("takes an issue from board labels only within the message's own project", async () => {
-    const secret = await api.as(ronin).issues.create({ project: "ACX", title: "Top secret" })
-    const { cursor } = await api.as(ronin).activity.list({ project: "ACT" })
-    // The label guard refuses these through /api/board now (label-guard.test.ts);
-    // written through bord's own gateway, they stand for posts from before it.
-    const asAlice = api.board.gateway.as({ kind: "user", user: alice })
-    await asAlice.post("projects/act", { text: "look", labels: { "bord.issue": secret.id } })
-    await asAlice.post("projects/act", {
-      text: "fake",
-      labels: { "bord.kind": "issue", "bord.issue": issue.id, "bord.key": issue.key },
-    })
-    await asAlice.reply(taskId, { text: "fake edit", labels: { "bord.event": "issue.updated" } })
-    const page = await api.as(ronin).activity.list({ project: "ACT", after: cursor })
-    expect(page.items.map((e) => [e.kind, e.project?.key, e.issue?.key ?? null])).toEqual([
-      ["message", "ACT", issue.key], // a reply in a task thread, not an edit
-      ["message", "ACT", issue.key], // same project: linked, but not the issue's root, so not its creation
-      ["message", "ACT", null], // ACX's issue stays out of ACT's feed
-    ])
+  it("keeps historical activity readable after an issue is deleted, hiding its title", async () => {
+    const secret = await api.as(ronin).issues.create({ project: "ACT", title: "Top secret" })
+    await api.as(alice).comments.create(secret.key, { body: "Only for the audit trail" })
+    await api.as(ronin).issues.delete(secret.key)
+
+    const page = await api.as(ronin).activity.list({ project: "ACT", limit: 100 })
+    const aboutDeleted = page.items.filter((entry) => entry.issue?.id === secret.id)
+    expect(aboutDeleted.length).toBeGreaterThan(0)
+    for (const entry of aboutDeleted) {
+      expect(entry.issue?.key).toBe(secret.key)
+      expect(entry.issue?.title).toBeNull()
+    }
     expect(JSON.stringify(page)).not.toContain("Top secret")
   })
 
   it("keeps a project-scoped agent to its project", async () => {
     await expect(api.asAgent(elsewhereKey).activity.list({ project: "ACT" })).rejects.toMatchObject({ status: 404 })
+    const other = await api.as(ronin).issues.create({ project: "ACX", title: "Elsewhere work" })
+    await api.asAgent(elsewhereKey).comments.create(other.key, { body: "in scope" })
     const own = await api.asAgent(elsewhereKey).activity.list({})
+    expect(own.items.length).toBeGreaterThan(0)
     expect(own.items.every((e) => e.project?.key === "ACX")).toBe(true)
+    const actFeed = await api.as(ronin).activity.list({ project: "ACT", limit: 100 })
+    expect(JSON.stringify(actFeed)).not.toContain("Elsewhere work")
   })
 })

@@ -278,11 +278,7 @@ function TasksPanel({ issue }: { issue: Issue }) {
               {visible.map((task) => (
                   <TaskRow
                     key={task.id}
-                    issueKey={issue.key}
                     task={task}
-                    canceledIds={
-                      new Set(tasks.filter((t) => t.state === "canceled").map((t) => t.id))
-                    }
                     myActorId={myActorId}
                     runner={runner}
                   />
@@ -575,15 +571,11 @@ function CreateTaskForm({
 }
 
 function TaskRow({
-  issueKey,
   task,
-  canceledIds,
   myActorId,
   runner,
 }: {
-  issueKey: string
   task: Task
-  canceledIds: Set<string>
   myActorId: string | null
   runner: TaskRunner
 }) {
@@ -762,15 +754,9 @@ function TaskRow({
                 void runner.run(
                   task.id,
                   async () => {
-                    const created = await api.tasks.create(issueKey, {
-                      text: task.text.slice(0, 10_000),
-                      needs: task.needs.filter((id) => !canceledIds.has(id)),
-                    })
-                    await api.tasks.cancel(task.id, {
-                      reason: `Re-queued as task #${created.task.id}`,
-                    })
+                    await api.tasks.reopen(task.id)
                   },
-                  "Re-queued fresh task"
+                  "Reopened task"
                 )
               }
             >
@@ -822,7 +808,7 @@ function TaskRow({
             <span aria-hidden>·</span>
             <ActorAvatar actor={task.claim.claimedBy} size="xs" />
             <ActorName actor={task.claim.claimedBy} fallback="Someone" />
-            <LeaseMeter until={task.claim.until} />
+            <LeaseMeter until={task.claim.until} renewedAt={task.updatedAt} />
           </span>
         ) : null}
         {task.needs.length > 0 ? (

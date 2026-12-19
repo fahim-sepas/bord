@@ -1,39 +1,25 @@
-import type { ActorRef, Comment, ParsedBody, ParsedQuery } from "@bord/contracts"
-import { type Db, users } from "@bord/db"
-import type { MessageView } from "@vercel/board"
-import { inArray } from "drizzle-orm"
+import { type ActorRef, type Comment, type ParsedBody, type ParsedQuery, parseBoardActorId } from "@bord/contracts"
+import { type Db, type MessageRow, type Tx, issues, messages, users } from "@bord/db"
+import { and, eq, inArray, isNull, sql } from "drizzle-orm"
 import type { Actor } from "../auth/types.ts"
-import type { BoardActorClient } from "../board/gateway.ts"
-import type { BoardService } from "../board/index.ts"
-import { ApiError, badRequest } from "../http/errors.ts"
-import { actorRefOf, resolveBoardActors } from "./actors.ts"
+import { actorRef, actorRefOf } from "./actors.ts"
 import { appendEvent } from "./events.ts"
-import { EVENT_LABEL, findIssue } from "./issues.ts"
+import { reserveCreate } from "./create-requests.ts"
+import { addHistory } from "./history.ts"
+import { ApiError, badRequest, notFound } from "../http/errors.ts"
+import { findIssue } from "./issues.ts"
 
-/** Board's stored mention form: `@[bord:user:<id>]` or `@[bord:user:<id>+claude]`. */
+/** Stored mention form left by historical imports: `@[bord:user:<id>]` or `@[bord:user:<id>+claude]`. */
 const STORED_MENTION = /@\[([^\]\s]+)\]/g
 
-/** A reply that is a comment: not one of our event messages, not deleted. */
-export function isComment(message: MessageView): boolean {
-  return !message.deleted && !(EVENT_LABEL in message.labels)
-}
-
-/** Board actor ids mentioned in a message's stored text. */
+/** Actor ids mentioned in a message's stored text, in old stored-mention form. */
 export function storedMentions(text: string): string[] {
   return [...text.matchAll(STORED_MENTION)].map((m) => m[1]!)
 }
 
-/** Board's display of a message's author: "claude via ronin", "alice". */
-function authorDisplay(message: MessageView, ref: ActorRef | null): string {
-  if (ref) return ref.displayName
-  const author = message.author
-  if (!author) return message.by.actor
-  return author.via ? `${author.name} via ${author.via.name}` : author.name
-}
-
 /**
  * Turns `@[bord:user:<id>]` back into `@username` (and `@owner/agent`) for
- * readers; mentions of actors that aren't ours stay as board stored them.
+ * readers; mentions of actors that aren't ours stay as stored.
  */
 export function renderText(text: string, actors: Map<string, ActorRef | null>): string {
   return text.replace(STORED_MENTION, (whole, id: string) => {
@@ -45,107 +31,184 @@ export function renderText(text: string, actors: Map<string, ActorRef | null>): 
   })
 }
 
-/** Every board actor id to resolve for these messages: authors and mentions. */
-export function actorIdsOf(messages: MessageView[]): string[] {
-  return messages.flatMap((m) => [m.by.actor, ...storedMentions(m.text)])
+/** Resolves legacy stored mention ids for a batch of messages (only when one contains them). */
+async function actorsForMessages(db: Db | Tx, rows: MessageRow[]): Promise<Map<string, ActorRef | null>> {
+  const actors = new Map<string, ActorRef | null>()
+  for (const row of rows) {
+    if (row.author && row.author.kind !== "system") actors.set(row.author.boardActorId, row.author)
+  }
+  const ids = [...new Set(rows.flatMap((row) => storedMentions(row.body)))]
+  if (ids.length === 0) return actors
+  const parsed = new Map(ids.map((id) => [id, parseBoardActorId(id)] as const))
+  const userIds = [
+    ...new Set(
+      [...parsed.values()].flatMap((p) =>
+        p && /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(p.userId) ? [p.userId] : []
+      )
+    ),
+  ]
+  const found = userIds.length ? await db.select().from(users).where(inArray(users.id, userIds)) : []
+  const byId = new Map(found.map((u) => [u.id, u]))
+  for (const [id, p] of parsed) {
+    const user = p && byId.get(p.userId)
+    if (user) actors.set(id, actorRef(user, p.agentName ? { id: null, name: p.agentName } : null))
+    else if (!actors.has(id)) actors.set(id, null)
+  }
+  return actors
 }
 
-export function toComment(message: MessageView, actors: Map<string, ActorRef | null>): Comment {
-  const author = actors.get(message.by.actor) ?? null
+/** One stored message as the public Comment shape. */
+export function toComment(message: MessageRow, actors: Map<string, ActorRef | null> = new Map()): Comment {
   return {
     id: message.id,
-    body: renderText(message.text, actors),
-    author,
-    authorDisplay: authorDisplay(message, author),
-    createdAt: message.createdAt,
-    editedAt: message.editedAt,
+    body: renderText(message.body, actors),
+    author: message.author ?? null,
+    authorDisplay: message.authorDisplay,
+    createdAt: message.createdAt.toISOString(),
+    editedAt: message.editedAt ? message.editedAt.toISOString() : null,
   }
 }
 
-/** Every reply in a thread, oldest first, a page of board's at a time. */
-export async function* threadReplies(
-  gateway: BoardActorClient,
-  root: string,
-  after: string = root
-): AsyncGenerator<MessageView[]> {
-  let cursor = after
-  for (;;) {
-    const page = await gateway.thread(root, { after: cursor, limit: PAGE })
-    if (page.replies.length === 0) return
-    yield page.replies
-    if (page.replies.length < PAGE) return
-    cursor = page.replies.at(-1)!.id
-  }
+/** Converts stored messages to comments, resolving legacy stored mentions in one query if needed. */
+export async function commentsFromRows(db: Db | Tx, rows: MessageRow[]): Promise<Comment[]> {
+  if (rows.length === 0) return []
+  const actors = await actorsForMessages(db, rows)
+  return rows.map((row) => toComment(row, actors))
 }
-const PAGE = 200
+
+/** First line of text, trimmed and capped, as activity/task titles use it. */
+export function firstLine(text: string): string {
+  const line = text.split("\n", 1)[0]!.trim()
+  return line.length > 120 ? `${line.slice(0, 119)}…` : line
+}
 
 /**
- * Comments: replies in the issue's thread, oldest first. The cursor is the
- * last comment's board id, opaque to clients.
+ * Writes a message and its immutable history snapshot in the caller's
+ * transaction. The caller records any event-log/derived-state side effects.
  */
-export async function listComments(
-  deps: { db: Db; board: BoardService },
+export async function insertMessage(
+  tx: Tx,
   actor: Actor,
-  ref: string,
-  query: ParsedQuery<"listComments">
-) {
+  projectId: string,
+  issueId: string,
+  body: string,
+  task?: { id: string; title: string },
+  id?: string
+): Promise<Comment> {
+  const author = actorRefOf(actor)
+  let parentId = task?.id ?? null
+  if (!parentId) {
+    const [issue] = await tx.select({ root: issues.boardThreadId }).from(issues).where(eq(issues.id, issueId))
+    parentId = issue?.root ?? null
+  }
+  const [row] = await tx
+    .insert(messages)
+    .values({
+      id,
+      projectId,
+      issueId,
+      taskId: task?.id ?? null,
+      parentId,
+      body,
+      author,
+      authorDisplay: author.displayName,
+    })
+    .returning()
+  const message = row!
+  const comment = toComment(message)
+  const title = task ? firstLine(task.title) : null
+  await addHistory(tx, projectId, issueId, {
+    id: message.id,
+    at: comment.createdAt,
+    kind: "message",
+    thread: task ? "task" : "issue",
+    task: task ? { id: task.id, title: title! } : null,
+    message: comment,
+  })
+  return comment
+}
+
+/**
+ * Comments on an issue, oldest first. The cursor is the last comment's message
+ * id, opaque to clients; paging is a keyset read by message position.
+ */
+export async function listComments(deps: { db: Db }, actor: Actor, ref: string, query: ParsedQuery<"listComments">) {
   const { issue } = await findIssue(deps.db, actor, ref)
   const limit = query.limit ?? 50
-  const root = issue.boardThreadId
-  if (!root) return { items: [], nextCursor: null }
-
-  const picked: MessageView[] = []
-  for await (const replies of threadReplies(deps.board.gateway.as(actor), root, decodeCursor(query.cursor) ?? root)) {
-    picked.push(...replies.filter(isComment))
-    if (picked.length > limit) break
-  }
-  const page = picked.slice(0, limit)
-  const actors = await resolveBoardActors(deps.db, actorIdsOf(page))
+  const cursor = decodeCursor(query.cursor)
+  const where = [eq(messages.issueId, issue.id), isNull(messages.taskId), eq(messages.deleted, false)]
+  if (cursor) where.push(sql`${messages.id}::numeric > ${cursor}::numeric`)
+  const rows = await deps.db
+    .select()
+    .from(messages)
+    .where(and(...where))
+    .orderBy(sql`${messages.id}::numeric`)
+    .limit(limit + 1)
+  const page = rows.slice(0, limit)
   return {
-    items: page.map((m) => toComment(m, actors)),
-    nextCursor: picked.length > limit ? encodeCursor(page.at(-1)!.id) : null,
+    items: await commentsFromRows(deps.db, page),
+    nextCursor: rows.length > limit ? encodeCursor(page.at(-1)!.id) : null,
   }
 }
 
 /**
- * Replies in the issue's thread as the caller. `@username` mentions of our
- * people are resolved here (board only knows handles that have written on it)
- * and go out on `comment.created` as `data.mentions` (user ids).
+ * A comment in the issue's thread as the caller. `@username` mentions of our
+ * people go out on `comment.created` as `data.mentions` (user ids).
  */
 export async function createComment(
-  deps: { db: Db; board: BoardService },
+  deps: { db: Db },
   actor: Actor,
   ref: string,
-  input: ParsedBody<"createComment">
+  input: ParsedBody<"createComment">,
+  requestKey?: string
 ): Promise<Comment> {
   const { issue, key } = await findIssue(deps.db, actor, ref)
   if (issue.archivedAt) throw new ApiError("conflict", `${key} is archived: restore it before commenting`)
-  if (!issue.boardThreadId) throw badRequest("this issue has no board thread")
   const mentions = await resolveMentions(deps.db, input.body)
-  const message = await deps.board.gateway.as(actor).reply(issue.boardThreadId, { text: input.body })
-  await appendEvent(deps.db, {
-    type: "comment.created",
-    actor,
-    projectId: issue.projectId,
-    issueId: issue.id,
-    messageId: message.id,
-    data: { mentions },
+  return deps.db.transaction(async (tx) => {
+    const [locked] = await tx
+      .select({ archivedAt: issues.archivedAt })
+      .from(issues)
+      .where(eq(issues.id, issue.id))
+      .for("update")
+    if (!locked) throw notFound(`issue ${ref}`)
+    if (locked.archivedAt) throw new ApiError("conflict", `${key} is archived`)
+    const reservation = await reserveCreate(tx, actor, "comment", issue.id, input, requestKey)
+    if (reservation?.replay) {
+      const [row] = await tx
+        .select()
+        .from(messages)
+        .where(and(eq(messages.id, reservation.id), eq(messages.issueId, issue.id), eq(messages.deleted, false)))
+      if (!row) throw notFound("comment")
+      return toComment(row)
+    }
+    const comment = await insertMessage(tx, actor, issue.projectId, issue.id, input.body, undefined, reservation?.id)
+    await appendEvent(tx, {
+      type: "comment.created",
+      actor,
+      projectId: issue.projectId,
+      issueId: issue.id,
+      messageId: comment.id,
+      data: { mentions },
+    })
+    return comment
   })
-  const actors = await resolveBoardActors(deps.db, actorIdsOf([message]))
-  // Board stores the author as the caller, and resolves to the same ref, but with our key id.
-  actors.set(message.by.actor, actorRefOf(actor))
-  return toComment(message, actors)
 }
 
 /**
  * `@username` → user ids, for our people only. Ignores code (fenced and
  * inline), emails, and agent handles (`@ronin/claude`).
  */
-export async function resolveMentions(db: Db, body: string): Promise<string[]> {
+export async function resolveMentions(db: Db | Tx, body: string): Promise<string[]> {
   const prose = body.replace(/```[\s\S]*?(```|$)/g, " ").replace(/`[^`\n]*`/g, " ")
-  const names = [...prose.matchAll(/(?<![\w@./-])@([a-z][a-z0-9_-]{0,31})(?![\w/@-])/gi)].map((m) => m[1]!.toLowerCase())
+  const names = [...prose.matchAll(/(?<![\w@./-])@([a-z][a-z0-9_-]{0,31})(?![\w/@-])/gi)].map((m) =>
+    m[1]!.toLowerCase()
+  )
   if (names.length === 0) return []
-  const found = await db.select({ id: users.id, username: users.username }).from(users).where(inArray(users.username, [...new Set(names)]))
+  const found = await db
+    .select({ id: users.id, username: users.username })
+    .from(users)
+    .where(inArray(users.username, [...new Set(names)]))
   const byName = new Map(found.map((u) => [u.username, u.id]))
   return [...new Set(names.flatMap((n) => (byName.has(n) ? [byName.get(n)!] : [])))]
 }
@@ -158,7 +221,7 @@ function decodeCursor(cursor: string | undefined): string | undefined {
   if (!cursor) return undefined
   try {
     const { a } = JSON.parse(Buffer.from(cursor, "base64url").toString()) as { a: unknown }
-    if (typeof a === "string" && a.length > 0) return a
+    if (typeof a === "string" && /^[0-9]{1,30}$/.test(a)) return a
   } catch {}
   throw badRequest("invalid cursor")
 }

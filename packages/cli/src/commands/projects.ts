@@ -74,9 +74,9 @@ function archiveCommand(archived: boolean): Command {
 export const projectCommands: Command[] = [
   {
     path: ["projects", "list"],
-    summary: "List projects and their board channels",
+    summary: "List projects and their project slugs",
     details: [
-      "A project's key is the prefix of its issues (API-12) and its board channel\n(projects/api). Pass the key or id to --project on issue commands.",
+      "A project's key is the prefix of its issues (API-12) and its project slug\n(projects/api). Pass the key or id to --project on issue commands.",
     ],
     options: [
       {
@@ -107,9 +107,9 @@ export const projectCommands: Command[] = [
 
   {
     path: ["projects", "create"],
-    summary: "Create a project and its board channel (admin only)",
+    summary: "Create a project and its project slug (admin only)",
     details: [
-      "The key is permanent — issue keys and the board channel derive from it —\nso it is sent uppercase (api and API are the same). 2–10 letters or digits,\nstarting with a letter. Description is markdown; pass - to read stdin.",
+      "The key is permanent — issue keys and the project slug derive from it —\nso it is sent uppercase (api and API are the same). 2–10 letters or digits,\nstarting with a letter. Description is markdown; pass - to read stdin.",
       ADMIN_NOTE,
     ],
     positionals: [

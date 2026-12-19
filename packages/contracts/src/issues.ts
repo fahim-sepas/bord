@@ -37,7 +37,7 @@ export const Estimate = z.union([
 ])
 export type Estimate = z.infer<typeof Estimate>
 
-/** `key=value`, e.g. `type=bug`, `area=auth`. Keys follow board's label-key rules. */
+/** `key=value`, e.g. `type=bug`, `area=auth`. */
 export const Label = z
   .string()
   .regex(
@@ -58,7 +58,7 @@ export function issueKey(projectKey: string, number: number) {
 export const IssueRef = z.string().min(1)
 
 /**
- * Progress over an issue's board tasks. `total` excludes canceled tasks;
+ * Progress over an issue's tasks. `total` excludes canceled tasks;
  * `completed` and `blocked` count those effective states (a lapsed claim
  * counts as ready). `blocked` includes tasks held by the approval gate;
  * `awaitingApproval` counts just those.
@@ -91,7 +91,7 @@ export const Issue = z.object({
   estimate: Estimate.nullable(),
   /** Derived: some task of the issue is blocked on a question for a person. */
   needsInput: z.boolean(),
-  /** Root message of the issue's thread on board. The thread is the issue's timeline. */
+  /** Root message of the issue's thread. The thread is the issue's timeline. */
   boardThreadId: BoardMessageId.nullable(),
   /**
    * Manual order within the project: the Kanban board sorts each column by it.
@@ -100,8 +100,7 @@ export const Issue = z.object({
   rank: z.string(),
   /**
    * Progress over the issue's tasks, for list rows and cards without a task
-   * fetch. Null when board is unavailable; absent on writes that don't read
-   * board yet. Canceled tasks don't count toward `total`.
+   * fetch. Optional when counts were not requested. Canceled tasks don't count toward `total`.
    */
   taskCounts: TaskCounts.nullable().optional(),
   createdBy: ActorRef,

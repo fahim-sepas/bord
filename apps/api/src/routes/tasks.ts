@@ -1,6 +1,7 @@
 import type { Handlers } from "../http/router.ts"
 import { waitTask } from "../services/task-wait.ts"
 import {
+  reopenTask,
   approveTask,
   blockTask,
   cancelTask,
@@ -20,8 +21,8 @@ export const taskHandlers = {
   async listTasks({ deps, actor, params, query }) {
     return listTasks(deps, actor, params.issue, query)
   },
-  async createTask({ deps, actor, params, body }) {
-    return createTask(deps, actor, params.issue, body)
+  async createTask({ deps, actor, c, params, body }) {
+    return createTask(deps, actor, params.issue, body, c.req.header("Idempotency-Key"))
   },
   async getTask({ deps, actor, params }) {
     return getTask(deps, actor, params.task)
@@ -52,6 +53,9 @@ export const taskHandlers = {
   },
   async cancelTask({ deps, actor, params, body }) {
     return cancelTask(deps, actor, params.task, body)
+  },
+  async reopenTask({ deps, actor, params, body }) {
+    return reopenTask(deps, actor, params.task, body)
   },
   async approveTask({ deps, actor, params }) {
     return approveTask(deps, actor, params.task)

@@ -22,7 +22,7 @@ export type BordClientOptions = {
 }
 
 /** Per-call options. */
-export type BordRequestInit = { signal?: AbortSignal }
+export type BordRequestInit = { signal?: AbortSignal; idempotencyKey?: string }
 
 type RequestArgs<N extends RouteName> = {
   params?: RouteParams<N>
@@ -132,6 +132,7 @@ export function createRequester(options: BordClientOptions = {}) {
           ? {
               ...baseHeaders,
               ...JSON_HEADERS,
+              ...(init.idempotencyKey !== undefined ? {"Idempotency-Key":init.idempotencyKey} : {}),
               "content-type": "application/json",
             }
           : { ...baseHeaders, ...JSON_HEADERS },
@@ -142,6 +143,7 @@ export function createRequester(options: BordClientOptions = {}) {
     )
 
     if (!response.ok) throw await toApiError(response)
+    if (name === "downloadAttachment") return response as RouteResponse<N>
     const text = await response.text()
     return (text === "" ? undefined : JSON.parse(text)) as RouteResponse<N>
   }

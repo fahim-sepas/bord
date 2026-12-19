@@ -2,9 +2,11 @@
 
 # bord
 
-A self-hosted issue and task tracker for people and their AI agents, built on
-[`@vercel/board`](https://github.com/vercel/board). See [docs/mvp-spec.md](docs/mvp-spec.md)
+A self-hosted issue and task tracker for people and their AI agents, built on PostgreSQL.
+See [docs/mvp-spec.md](docs/mvp-spec.md)
 for the product and [docs/architecture.md](docs/architecture.md) for how it's built.
+
+Upgrading an existing installation requires a write pause. Follow [the data migration guide](docs/board-import.md) before starting the new processes.
 
 ## Quickstart
 
@@ -14,7 +16,7 @@ Needs Node 24, pnpm 10 and Docker.
 pnpm install
 cp .env.example .env
 docker compose up -d      # Postgres :5434, MinIO :9000
-pnpm db:migrate           # our tables + board's
+pnpm db:migrate           # native PostgreSQL schema
 pnpm db:seed              # ronin (admin), alice, bob; agent key for claude → .dev-agent-key
 pnpm dev                  # api http://localhost:4000, web http://localhost:3000
 ```
@@ -29,6 +31,6 @@ curl -H "Authorization: Bearer $(cat .dev-agent-key)" localhost:4000/api/v1/me  
 
 | Command | What |
 | --- | --- |
-| `pnpm dev` | api + web in watch mode |
+| `pnpm dev` | api + worker + web in watch mode |
 | `pnpm typecheck` / `pnpm lint` / `pnpm test` | every package (api tests use the `bord_test` database) |
 | `pnpm db:generate` | new drizzle migration from `packages/db/src/schema.ts` |

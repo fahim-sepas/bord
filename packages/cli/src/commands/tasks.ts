@@ -1,3 +1,4 @@
+import { DEFAULT_LEASE_SECONDS } from "@bord/contracts"
 import type { BlockTask, CreateTask, TaskListQuery, TaskState, TaskWait } from "@bord/contracts"
 import { BordApiError } from "@bord/sdk"
 import type { Command, HandlerArgs, OptionSpec } from "../args.ts"
@@ -22,11 +23,11 @@ import {
 } from "../output.ts"
 import { isClaimRace, requiredOption, textOrStdin } from "./shared.ts"
 
-const LEASE_HELP = "30–3600 seconds (board's default is 300)"
+const LEASE_HELP = `30–3600 seconds (default is ${DEFAULT_LEASE_SECONDS})`
 
 const TASK_STATES: readonly TaskState[] = ["waiting", "ready", "claimed", "blocked", "completed", "failed", "canceled"]
 
-/** `30s`, `10m`, `1h`, `1d`, or bare seconds, as `vb wait --timeout` takes them. */
+/** `30s`, `10m`, `1h`, `1d`, or bare seconds. */
 export function parseDuration(raw: string, optionName: string): number {
   const match = /^(\d+)\s*([smhd]?)$/.exec(raw.trim())
   const unit = { "": 1, s: 1, m: 60, h: 3600, d: 86_400 }
@@ -36,7 +37,7 @@ export function parseDuration(raw: string, optionName: string): number {
   return Number(match[1]) * unit[match[2] as keyof typeof unit]
 }
 
-/** Seconds, as `vb wait` says them: 90 → "1m30s". */
+/** Seconds: 90 → "1m30s". */
 function formatSeconds(seconds: number): string {
   if (seconds < 60) return `${seconds}s`
   if (seconds < 3600) return `${Math.floor(seconds / 60)}m${seconds % 60 ? `${seconds % 60}s` : ""}`
@@ -279,7 +280,7 @@ export const taskCommands: Command[] = [
     path: ["tasks", "claim"],
     summary: "Claim a ready task (a lease you must renew)",
     details: [
-      "Claiming takes a lease (5 minutes by default). The token board returns is a\nsecret shown once: it is saved to a local file so complete/fail/block/renew/\nrelease can send the proof. If the lease expires the task goes back to ready\nand another agent may take it.",
+      `Claiming takes a lease (${DEFAULT_LEASE_SECONDS / 60} minutes by default). The token Bord returns is a\nsecret shown once: it is saved to a local file so complete/fail/block/renew/\nrelease can send the proof. If the lease expires the task goes back to ready\nand another agent may take it.`,
     ],
     positionals: [
       {
@@ -514,7 +515,7 @@ export const taskCommands: Command[] = [
     summary: "Wait until a task changes, e.g. until a person answers its question",
     details: [
       "Holds until the task's state is no longer what it is now (or --while), or\nsomeone else replies in its thread or comments on its issue, then prints it\nwith the latest replies, where a person's answer lands. Use it after\n`bord tasks block`, instead of polling.",
-      "Exits 0 when something happened, 1 when the timeout came first (like\n`vb wait`). An answered task is usually ready again, not yours: claim it\nbefore you go on.",
+      "Exits 0 when something happened, 1 when the timeout came first. An answered task is usually ready again, not yours: claim it\nbefore you go on.",
     ],
     positionals: [{ name: "task", description: "Task id", required: true }],
     options: [
@@ -586,7 +587,7 @@ export const taskCommands: Command[] = [
     path: ["tasks", "renew"],
     summary: "Extend a claim's lease",
     details: [
-      "Long jobs should renew before the lease runs out (default 5 minutes),\notherwise the task goes back to ready and someone else may claim it.",
+      `Long jobs should renew before the lease runs out (default ${DEFAULT_LEASE_SECONDS / 60} minutes),\notherwise the task goes back to ready and someone else may claim it.`,
     ],
     positionals: [{ name: "task", description: "Task id", required: true }],
     options: [

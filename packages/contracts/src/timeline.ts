@@ -4,7 +4,7 @@ import { BoardMessageId, PageQuery, Timestamp } from "./common.ts"
 import { Comment } from "./comments.ts"
 import { TaskState } from "./tasks.ts"
 
-/** One field change in an issue edit. Values are as the Issue shape has them. */
+/** Issue edits, comments and task events in publication order. */
 export const FieldChange = z.object({
   field: z.string(),
   from: z.unknown(),
@@ -13,7 +13,7 @@ export const FieldChange = z.object({
 export type FieldChange = z.infer<typeof FieldChange>
 
 /**
- * The issue timeline is its board thread, in order. Issue edits are posted
+ * The issue timeline is its thread, in order. Issue edits are posted
  * into the thread as event messages (labelled `bord.event=issue.updated`), so
  * the thread is the one audit trail.
  */

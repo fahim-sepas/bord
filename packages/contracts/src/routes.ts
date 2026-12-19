@@ -110,7 +110,6 @@ const idParam = <K extends string>(key: K) =>
 export const Health = z.object({
   ok: z.literal(true),
   version: z.string(),
-  board: z.object({ ok: z.boolean(), schema: z.number().nullable() }),
 })
 export type Health = z.infer<typeof Health>
 
@@ -136,11 +135,19 @@ export type AuthConfig = z.infer<typeof AuthConfig>
  */
 export const routes = {
   // ── meta ────────────────────────────────────────────────────────────────
+  downloadAttachment: route({
+    method: "GET",
+    path: "/api/v1/attachments/:attachment",
+    access: "any",
+    summary: "Download a file from a visible message",
+    params: z.object({ attachment: z.string().min(1).max(256) }),
+    response: z.custom<Response>(),
+  }),
   health: route({
     method: "GET",
     path: "/healthz",
     access: "public",
-    summary: "Liveness, and whether board's tables are there",
+    summary: "Check API and PostgreSQL availability",
     response: Health,
   }),
 
@@ -234,7 +241,7 @@ export const routes = {
     method: "POST",
     path: "/api/v1/projects",
     access: "admin",
-    summary: "Create a project and its board channel",
+    summary: "Create a project",
     body: CreateProject,
     response: Project,
     status: 201,
@@ -270,7 +277,7 @@ export const routes = {
     method: "POST",
     path: "/api/v1/issues",
     access: "any",
-    summary: "Create an issue and its board thread",
+    summary: "Create an issue and its thread",
     body: CreateIssue,
     response: Issue,
     status: 201,
@@ -315,7 +322,7 @@ export const routes = {
     method: "DELETE",
     path: "/api/v1/issues/:issue",
     access: "admin",
-    summary: "Hard delete. Admins only; the board thread stays",
+    summary: "Hard delete. Admins only; the thread stays",
     params: issueParams,
     response: Ok,
   }),
@@ -348,12 +355,12 @@ export const routes = {
     response: Ok,
   }),
 
-  // ── comments and timeline (board thread) ────────────────────────────────
+  // ── comments and timeline (thread) ────────────────────────────────
   listComments: route({
     method: "GET",
     path: "/api/v1/issues/:issue/comments",
     access: "any",
-    summary: "Comments: replies in the issue's board thread",
+    summary: "Comments: replies in the issue's thread",
     params: issueParams,
     query: CommentListQuery,
     response: Page(Comment),
@@ -362,7 +369,7 @@ export const routes = {
     method: "POST",
     path: "/api/v1/issues/:issue/comments",
     access: "any",
-    summary: "Reply in the issue's board thread, as the caller",
+    summary: "Reply in the issue's thread, as the caller",
     params: issueParams,
     body: CreateComment,
     response: Comment,
@@ -381,12 +388,12 @@ export const routes = {
     method: "GET",
     path: "/api/v1/activity",
     access: "any",
-    summary: "What people and agents did across projects, newest first (board's feed)",
+    summary: "What people and agents did across projects, newest first",
     query: ActivityQuery,
     response: ActivityPage,
   }),
 
-  // ── tasks (board tasks, proxied as the caller) ──────────────────────────
+  // ── tasks (native lifecycle) ──────────────────────────
   listTasks: route({
     method: "GET",
     path: "/api/v1/issues/:issue/tasks",
@@ -512,6 +519,15 @@ export const routes = {
       "Live human-agent collaboration pulse: attention queue, active agent leases, ready queue, and health summary",
     query: PulseQuery,
     response: Pulse,
+  }),
+  reopenTask: route({
+    method: "POST",
+    path: "/api/v1/tasks/:task/reopen",
+    access: "person",
+    summary: "Retry a failed task in place",
+    params: taskParams,
+    body: z.object({guidance:z.string().trim().max(10000).optional()}),
+    response: Task,
   }),
   approveTask: route({
     method: "POST",

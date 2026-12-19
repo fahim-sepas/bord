@@ -1,566 +1,619 @@
 /**
- * Tasks are board tasks, not rows of ours: each is a task thread in the
- * project's channel, labelled `bord.issue=<issue id>`. Every operation here is
- * proxied to board through the gateway *as the caller*, so claims, leases,
- * fencing and ownership are board's. After a change we append `task.changed`
- * to the event log and re-derive the issue's state (services/derived-state.ts).
+ * Native task lifecycle.
+ *
+ * A task belongs to an issue. Every mutation locks the issue row first (then
+ * the task row), changes the task and its dependency edges, writes the event
+ * log entry and immutable activity history, and re-derives the issue state in
+ * one transaction. Concurrent changes for an issue therefore see a consistent
+ * dependency graph, and a failed derivation can't leave task and issue state
+ * out of step.
+ *
+ * Claims are leases: the database clock decides expiry, every new claim
+ * increments `epoch` and writes a fresh secret token (stored only as a SHA-256
+ * hash), and every claim-bound mutation must present the current epoch and
+ * token while the lease hasn't run out. An expired claim is reclaimable at
+ * once, even if the worker never swept it.
  */
+import { createHash, randomBytes, timingSafeEqual } from "node:crypto"
 import {
   type ActorRef,
-  boardActorId,
+  BORD_SYSTEM_ACTOR,
+  type BordEventData,
   type ClaimedTask,
   type CreatedTask,
+  DEFAULT_LEASE_SECONDS,
   issueKey,
-  type IssueState,
   type ParsedBody,
   type ParsedQuery,
   type RenewedTask,
   type Task,
   type TaskCounts,
-  TASK_APPROVAL_KIND,
-  TASK_ISSUE_LABEL,
-  TASK_QUESTION_KIND,
   type TaskState,
+  TASK_APPROVAL_KIND,
+  TASK_QUESTION_KIND,
 } from "@bord/contracts"
-import { type Db, eventLog, issues, projects } from "@bord/db"
-import type { Board, MessageView, TasksPage } from "@vercel/board"
-import { and, desc, eq, inArray, isNull, type SQL } from "drizzle-orm"
+import { type Db, type IssueRow, issues, projects, type TaskRow, taskDependencies, tasks, type Tx } from "@bord/db"
+import { and, asc, eq, inArray, isNull, sql } from "drizzle-orm"
 import type { Actor } from "../auth/types.ts"
-import type { BoardActorClient } from "../board/gateway.ts"
-import type { BoardService } from "../board/index.ts"
 import { ApiError, badRequest, forbidden, notFound } from "../http/errors.ts"
-import { actorRef, resolveBoardActors } from "./actors.ts"
-import { applyDerivedState, type DerivedTrigger, recordEvent } from "./derived-state.ts"
+import { actorRefOf } from "./actors.ts"
+import { insertMessage, firstLine, resolveMentions } from "./comments.ts"
+import { applyDerivedStateIn, databaseNow, type DerivedTrigger, recordEvent } from "./derived-state.ts"
+import { reserveCreate } from "./create-requests.ts"
+import { addHistory } from "./history.ts"
+import { findIssue } from "./issues.ts"
 import { findProject } from "./projects.ts"
 
-const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
-const KEY = /^([A-Z][A-Z0-9]{1,9})-([1-9][0-9]*)$/
+const TASK_ID = /^[0-9]{1,30}$/
 
-/** Board label keys we own (`bord.`) or board owns (`board.`): never user labels. */
+/** Board-era label keys we own: never user labels. */
 const RESERVED_LABEL = /^(bord|board)\./
 
-type Deps = { db: Db; board: BoardService }
+type Deps = { db: Db }
 
-/** What task operations need to know about the issue a task belongs to. */
-export type IssueContext = {
-  id: string
-  key: string
-  title: string
-  state: IssueState
-  projectId: string
-  channel: string
-  requireAgentTaskApproval: boolean
-  boardThreadId: string | null
-  assigneeUserId: string | null
-  createdByUserId: string
-  archived: boolean
-}
-
-/**
- * An issue by id or key, as `actor` may see it (null: as the system). Kept
- * here rather than reusing services/issues.ts so tasks don't depend on the
- * issue workstream's internals.
- */
-export async function findIssueContext(db: Db, actor: Actor | null, ref: string): Promise<IssueContext> {
-  let where: SQL
-  if (UUID.test(ref)) where = eq(issues.id, ref)
-  else {
-    const m = KEY.exec(ref.toUpperCase())
-    if (!m) throw notFound(`issue ${ref}`)
-    where = and(eq(projects.key, m[1]!), eq(issues.number, Number(m[2])))!
-  }
-  const [row] = await db
-    .select({ issue: issues, project: projects })
-    .from(issues)
-    .innerJoin(projects, eq(issues.projectId, projects.id))
-    .where(where)
-  if (!row) throw notFound(`issue ${ref}`)
-  if (actor?.kind === "agent" && actor.projectScope && actor.projectScope !== row.issue.projectId) {
-    throw notFound(`issue ${ref}`)
-  }
-  return {
-    id: row.issue.id,
-    key: issueKey(row.project.key, row.issue.number),
-    title: row.issue.title,
-    state: row.issue.state as IssueState,
-    projectId: row.project.id,
-    channel: row.project.boardChannel,
-    requireAgentTaskApproval: row.project.requireAgentTaskApproval,
-    boardThreadId: row.issue.boardThreadId,
-    assigneeUserId: row.issue.assigneeUserId,
-    createdByUserId: row.issue.createdByUserId,
-    archived: row.issue.archivedAt !== null,
-  }
+export async function findIssueContext(db: Db, actor: Actor | null, ref: string) {
+  const { issue, key } = await findIssue(db, actor, ref)
+  return { id: issue.id, projectId: issue.projectId, key, archived: !!issue.archivedAt }
 }
 
 // ── views ───────────────────────────────────────────────────────────────────
 
-/**
- * The state as clients should see it. Board keeps a claim whose lease ran out
- * as `claimed` until someone claims again (or its in-process timer fires,
- * which a restart loses), but such a task is claimable: we show it `ready`.
- */
-export function effectiveState(message: MessageView, now = Date.now()): TaskState {
-  const task = message.task!
-  if (task.state === "claimed" && task.claim && Date.parse(task.claim.until) <= now) return "ready"
-  return task.state as TaskState
+/** A claimed row whose lease ran out is claimable: clients see it as `ready`. */
+export function effectiveState(task: Pick<TaskRow, "state" | "claimUntil">, now = Date.now()): TaskState {
+  if (task.state === "claimed" && task.claimUntil && task.claimUntil.getTime() <= now) return "ready"
+  return task.state
 }
 
-function userLabels(labels: Record<string, string>): string[] {
-  return Object.entries(labels)
-    .filter(([k]) => !RESERVED_LABEL.test(k))
-    .map(([k, v]) => `${k}=${v}`)
+function boardActorIdOf(ref: ActorRef | null | undefined): string | null {
+  if (!ref) return null
+  return ref.kind === "system" ? ref.name : ref.boardActorId
 }
 
-/** Board actor ids a task view mentions, to resolve in one query. */
-function actorIdsOf(message: MessageView): string[] {
-  const task = message.task!
-  return [task.by, ...(task.claim ? [task.claim.actor] : [])]
-}
-
-export type TaskViewMeta = {
-  updatedAt?: string | null
-  lastActor?: ActorRef | null
-}
-
-export function toTask(
-  message: MessageView,
-  actors: Map<string, ActorRef | null>,
-  now = Date.now(),
-  meta?: TaskViewMeta
-): Task {
-  const task = message.task!
-  const state = effectiveState(message, now)
-  const claim = state === "claimed" && task.claim ? task.claim : null
-  const createdBy = actors.get(task.by) ?? null
-  const claimView = claim ? { actor: claim.actor, claimedBy: actors.get(claim.actor) ?? null, until: claim.until } : null
-  const fallbackClaimActor = task.claim ? (actors.get(task.claim.actor) ?? null) : null
-  const lastActor = claimView?.claimedBy ?? meta?.lastActor ?? fallbackClaimActor ?? createdBy
-  const baseUpdatedAt = message.editedAt ?? message.createdAt
-  const updatedAt =
-    meta?.updatedAt && Date.parse(meta.updatedAt) > Date.parse(baseUpdatedAt)
-      ? meta.updatedAt
-      : baseUpdatedAt
-  return {
-    id: message.id,
-    issueId: message.labels[TASK_ISSUE_LABEL]!,
-    text: message.text,
-    state,
-    labels: userLabels(message.labels),
-    createdBy,
-    lastActor,
-    assignedTo: task.for,
-    needs: task.needs,
-    claim: claimView,
-    blocked: task.blocked ? { kind: task.blocked.kind, reason: task.blocked.reason } : null,
-    result: task.result,
-    reason: task.reason,
-    awaitingApproval: task.state === "blocked" && task.blocked?.kind === TASK_APPROVAL_KIND,
-    createdAt: message.createdAt,
-    updatedAt,
-  }
-}
-
-export async function toTasks(db: Db, messages: MessageView[]): Promise<Task[]> {
-  if (messages.length === 0) return []
-  const taskIds = messages.map((m) => m.id)
-  const eventRows = await db
-    .select({
-      messageId: eventLog.messageId,
-      actorUserId: eventLog.actorUserId,
-      actorAgentName: eventLog.actorAgentName,
-      at: eventLog.at,
-    })
-    .from(eventLog)
-    .where(and(eq(eventLog.type, "task.changed"), inArray(eventLog.messageId, taskIds)))
-    .orderBy(desc(eventLog.id))
-
-  const latestAt = new Map<string, Date>()
-  const latestActor = new Map<string, { userId: string; agentName: string | null }>()
-  for (const row of eventRows) {
-    if (!row.messageId) continue
-    if (!latestAt.has(row.messageId)) latestAt.set(row.messageId, row.at)
-    if (row.actorUserId && !latestActor.has(row.messageId)) {
-      latestActor.set(row.messageId, { userId: row.actorUserId, agentName: row.actorAgentName })
-    }
-  }
-
-  const actorIds = [
-    ...messages.flatMap(actorIdsOf),
-    ...[...latestActor.values()].map((a) => boardActorId(a.userId)),
-  ]
-  const actors = await resolveBoardActors(db, actorIds)
-  const now = Date.now()
-  return messages.map((m) => {
-    const evActor = latestActor.get(m.id)
-    let eventActorRef: ActorRef | null = null
-    if (evActor) {
-      const baseUser = actors.get(boardActorId(evActor.userId))
-      if (baseUser && baseUser.kind === "user") {
-        eventActorRef = actorRef(
-          { id: baseUser.userId, username: baseUser.username, displayName: baseUser.displayName },
-          evActor.agentName ? { id: null, name: evActor.agentName } : null
-        )
-      }
-    }
-    return toTask(m, actors, now, {
-      updatedAt: latestAt.get(m.id)?.toISOString() ?? null,
-      lastActor: eventActorRef,
-    })
-  })
-}
-
-// ── reading tasks from board ────────────────────────────────────────────────
-
-type TasksQuery = { channel: string; label: string[]; state: string; after?: string; limit: number }
-
-/**
- * Every task of an issue, oldest first, in every state. Issues hold a handful
- * of tasks, so we read them all and page in memory.
- */
-export async function issueTaskMessages(
-  list: (query: TasksQuery) => Promise<TasksPage>,
-  issue: { id: string; channel: string }
-): Promise<MessageView[]> {
-  const messages = await taskMessages(list, {
-    channel: issue.channel,
-    label: [`${TASK_ISSUE_LABEL}=${issue.id}`],
-  })
-  return messages.filter((message) => taskIssueId(message) === issue.id)
-}
-
-export async function listChannelTaskMessages(
-  list: (query: TasksQuery) => Promise<TasksPage>,
-  filter: { channel: string; label: string[]; state?: string }
-): Promise<MessageView[]> {
-  return taskMessages(list, filter)
-}
-
-/**
- * A channel's tasks, oldest first, in every state, paged in memory. One call
- * per page: callers that need a page of issues use it once per channel.
- */
-async function taskMessages(
-  list: (query: TasksQuery) => Promise<TasksPage>,
-  filter: { channel: string; label: string[]; state?: string }
-): Promise<MessageView[]> {
-  const out: MessageView[] = []
-  const limit = 200
-  let after: string | undefined
-  for (let page = 0; page < 50; page++) {
-    const { tasks, cursor } = await list({
-      channel: filter.channel,
-      label: filter.label,
-      state: filter.state ?? "all",
-      ...(after ? { after } : {}),
-      limit,
-    })
-    out.push(...tasks.map((t) => t.message))
-    if (tasks.length < limit || !cursor || cursor === after) break
-    after = cursor
-  }
-  return out
-}
-
-/**
- * Task progress for a page of issues, in one board query per project channel
- * (not one per issue). Tasks are grouped by their `bord.issue` label; canceled
- * ones are left out of `total`. A channel board can't read yields `null` for
- * every issue in it, so a list still renders.
- */
-export async function taskCountsForIssues(
-  board: BoardService,
-  actor: Actor,
-  issues: { id: string; channel: string }[],
-  now = Date.now()
-): Promise<Map<string, TaskCounts | null>> {
-  const byChannel = new Map<string, { id: string; counts: TaskCounts }[]>()
-  for (const issue of issues) {
-    const group = byChannel.get(issue.channel) ?? []
-    group.push({ id: issue.id, counts: { total: 0, completed: 0, blocked: 0, awaitingApproval: 0 } })
-    byChannel.set(issue.channel, group)
-  }
-
-  const counts = new Map<string, TaskCounts | null>()
-  const client = board.gateway.as(actor)
-  for (const [channel, group] of byChannel) {
-    const wanted = new Map(group.map(({ id, counts }) => [id, counts]))
-    try {
-      // `bord.issue=a|b|c` is board's OR for one label key: one read covers
-      // every issue of the channel in the page, including tasks made directly
-      // on board (which don't necessarily carry `bord.kind=task`).
-      const messages = await taskMessages((query) => client.tasks.list(query), {
-        channel,
-        label: [`${TASK_ISSUE_LABEL}=${group.map(({ id }) => id).join("|")}`],
-      })
-      for (const message of messages) {
-        const issueId = taskIssueId(message)
-        const counters = issueId ? wanted.get(issueId) : undefined
-        if (!counters) continue
-        const state = effectiveState(message, now)
-        if (state === "canceled") continue
-        counters.total++
-        if (state === "completed") counters.completed++
-        else if (state === "blocked") {
-          counters.blocked++
-          if (message.task!.blocked?.kind === TASK_APPROVAL_KIND) counters.awaitingApproval++
-        }
-      }
-      for (const { id, counts: value } of group) counts.set(id, value)
-    } catch (error) {
-      console.error(`taskCountsForIssues: couldn't read tasks in ${channel}`, error)
-      for (const { id } of group) counts.set(id, null)
-    }
-  }
-  return counts
-}
-
-/**
- * Tasks held by the approval gate, oldest first, across live projects. Each
- * project channel is read once as the caller (board's `state=blocked`), then
- * the issues are loaded in one query. A channel board can't read is skipped
- * rather than failing the whole list.
- */
-export async function listPendingApprovals(deps: Deps, actor: Actor, query: ParsedQuery<"listApprovals">) {
-  const projectRows = query.project
-    ? [await findProject(deps.db, actor, query.project)]
-    : await deps.db.select().from(projects).where(isNull(projects.archivedAt))
-  const liveProjects = projectRows.filter((project) => project.archivedAt === null)
-
-  const client = deps.board.gateway.as(actor)
-  const messages: MessageView[] = []
-  for (const project of liveProjects) {
-    try {
-      messages.push(
-        ...(await taskMessages((q) => client.tasks.list(q), {
-          channel: project.boardChannel,
-          label: [],
-          state: "blocked",
-        }))
-      )
-    } catch (error) {
-      console.error(`listPendingApprovals: couldn't read tasks in ${project.boardChannel}`, error)
-    }
-  }
-
-  const held = messages.filter(
-    (message) =>
-      taskIssueId(message) !== null &&
-      message.task!.state === "blocked" &&
-      message.task!.blocked?.kind === TASK_APPROVAL_KIND
-  )
-  if (held.length === 0) return { items: [], nextCursor: null }
-
-  const issueIds = [...new Set(held.map((message) => taskIssueId(message)!))]
-  const rows = await deps.db
-    .select({ issue: issues, project: projects })
-    .from(issues)
-    .innerJoin(projects, eq(issues.projectId, projects.id))
-    .where(inArray(issues.id, issueIds))
-  const byId = new Map(rows.map((row) => [row.issue.id, row]))
-
-  // An issue archived (or deleted) after the board read isn't worth showing.
-  const live = held.filter((message) => {
-    const row = byId.get(taskIssueId(message)!)
-    return row !== undefined && row.issue.archivedAt === null && row.project.archivedAt === null
-  })
-  const tasks = await toTasks(deps.db, live)
-  const items = tasks
-    .map((task) => {
-      const row = byId.get(task.issueId)!
-      return {
-        task,
-        issue: {
-          id: row.issue.id,
-          key: issueKey(row.project.key, row.issue.number),
-          title: row.issue.title,
-          projectId: row.project.id,
-          projectKey: row.project.key,
-        },
-      }
-    })
-    // Ties broken by id only so pages are stable; ids are opaque, not an order.
-    .sort(
-      (a, b) =>
-        Date.parse(a.task.createdAt) - Date.parse(b.task.createdAt) ||
-        (a.task.id < b.task.id ? -1 : a.task.id > b.task.id ? 1 : 0)
-    )
-
-  const limit = query.limit ?? 50
-  const offset = decodeCursor(query.cursor)
-  return {
-    items: items.slice(offset, offset + limit),
-    nextCursor: items.length > offset + limit ? encodeCursor(offset + limit) : null,
-  }
-}
-
-/** Board reads and writes as board's own code (`board:client`): for system work only. */
-export function systemBoard(team: Board) {
-  return {
-    async listTasks(query: TasksQuery): Promise<TasksPage> {
-      const search = new URLSearchParams()
-      for (const [key, value] of Object.entries(query)) {
-        if (value === undefined) continue
-        for (const v of Array.isArray(value) ? value : [value]) search.append(key, String(v))
-      }
-      const response = await team.request(`/tasks?${search}`)
-      if (!response.ok) throw new ApiError("board_error", `board answered ${response.status} listing tasks`)
-      return (await response.json()) as TasksPage
-    },
-    async reply(id: string, input: { text: string; labels?: Record<string, string>; key?: string }) {
-      return team.reply(id, { text: input.text, labels: input.labels, id: input.key })
-    },
-  }
-}
-export type SystemBoard = ReturnType<typeof systemBoard>
-
-// ── operations ──────────────────────────────────────────────────────────────
-
-/**
- * The issue a board task belongs to, or null when the message isn't a task of
- * an issue. An issue's own root never is, even if board was told to make its
- * thread a task.
- */
-export function taskIssueId(message: MessageView): string | null {
-  const issueId = message.labels[TASK_ISSUE_LABEL]
-  if (!message.task || message.re !== null || !issueId || !UUID.test(issueId)) return null
-  if (message.labels["bord.kind"] === "issue") return null
-  return issueId
-}
-
-/** A task the caller may read, with its issue. 404 for anything that isn't one of our tasks. */
-async function loadTask(deps: Deps, actor: Actor, gw: BoardActorClient, ref: string) {
-  if (!/^[0-9]{1,30}$/.test(ref)) throw notFound(`task ${ref}`)
-  const thread = await gw.thread(ref, { limit: 1 })
-  const message = thread.message
-  const issueId = taskIssueId(message)
-  if (message.id !== ref || !issueId) throw notFound(`task ${ref}`)
-  const issue = await findIssueContext(deps.db, actor, issueId)
-  if (issue.channel !== message.channel) throw notFound(`task ${ref}`)
-  return { message, issue }
-}
-
-export async function getTask(deps: Deps, actor: Actor, ref: string): Promise<Task> {
-  const gw = deps.board.gateway.as(actor)
-  const { message } = await loadTask(deps, actor, gw, ref)
-  return (await toTasks(deps.db, [message]))[0]!
-}
-
-export async function listTasks(
-  deps: Deps,
-  actor: Actor,
-  issueRef: string,
-  query: ParsedQuery<"listTasks">
-) {
-  const issue = await findIssueContext(deps.db, actor, issueRef)
-  const gw = deps.board.gateway.as(actor)
-  const messages = await issueTaskMessages((q) => gw.tasks.list(q), issue)
-  let tasks = await toTasks(deps.db, messages)
-  if (query.state?.length) tasks = tasks.filter((t) => query.state!.includes(t.state))
-  const limit = query.limit ?? 50
-  const offset = decodeCursor(query.cursor)
-  return {
-    items: tasks.slice(offset, offset + limit),
-    nextCursor: tasks.length > offset + limit ? encodeCursor(offset + limit) : null,
-  }
-}
-
-function boardLabels(labels: string[]): Record<string, string> {
+function userLabels(labels: string[]): string[] {
   const out: Record<string, string> = {}
   for (const label of labels) {
     const at = label.indexOf("=")
+    if (at < 0) continue
     const key = label.slice(0, at)
     if (RESERVED_LABEL.test(key)) throw badRequest(`label ${key}: keys under bord. and board. are reserved`)
     out[key] = label.slice(at + 1)
   }
+  return Object.entries(out).map(([key, value]) => `${key}=${value}`)
+}
+
+export function toTask(row: TaskRow, needs: string[] = [], now = Date.now()): Task {
+  const state = effectiveState(row, now)
+  const claimView =
+    state === "claimed" && row.claimActor && row.claimUntil
+      ? {
+          actor: boardActorIdOf(row.claimActor) ?? "",
+          claimedBy: row.claimActor,
+          until: row.claimUntil.toISOString(),
+        }
+      : null
+  return {
+    id: row.id,
+    issueId: row.issueId,
+    text: row.text,
+    state,
+    labels: row.labels ?? [],
+    createdBy: row.createdBy ?? null,
+    lastActor: row.lastActor ?? row.claimActor ?? row.createdBy ?? null,
+    assignedTo: row.assignedTo ?? null,
+    needs,
+    claim: claimView,
+    blocked: row.state === "blocked" ? { kind: row.blockedKind ?? null, reason: row.blockedReason ?? "" } : null,
+    result: row.result ?? null,
+    reason: row.reason ?? null,
+    awaitingApproval: row.state === "blocked" && row.blockedKind === TASK_APPROVAL_KIND,
+    createdAt: row.createdAt.toISOString(),
+    updatedAt: row.updatedAt.toISOString(),
+  }
+}
+
+async function needsByTask(db: Db | Tx, taskIds: string[]): Promise<Map<string, string[]>> {
+  const out = new Map<string, string[]>()
+  if (taskIds.length === 0) return out
+  const rows = await db
+    .select({ taskId: taskDependencies.taskId, needsId: taskDependencies.needsId })
+    .from(taskDependencies)
+    .where(sql`${taskDependencies.taskId} = any(${sql.param(taskIds)}::text[])`)
+    .orderBy(asc(taskDependencies.taskId), asc(taskDependencies.position), sql`${taskDependencies.needsId}::numeric`)
+  for (const row of rows) {
+    const list = out.get(row.taskId) ?? []
+    list.push(row.needsId)
+    out.set(row.taskId, list)
+  }
   return out
 }
+
+async function taskViews(db: Db | Tx, rows: TaskRow[], now: Date): Promise<Task[]> {
+  if (rows.length === 0) return []
+  const needs = await needsByTask(
+    db,
+    rows.map((row) => row.id)
+  )
+  const nowMs = now.getTime()
+  return rows.map((row) => toTask(row, needs.get(row.id) ?? [], nowMs))
+}
+
+async function oneTaskView(db: Db | Tx, row: TaskRow, now: Date): Promise<Task> {
+  const [view] = await taskViews(db, [row], now)
+  return view!
+}
+
+// ── reads ───────────────────────────────────────────────────────────────────
+
+async function loadAccessTask(db: Db, actor: Actor, ref: string) {
+  if (!TASK_ID.test(ref)) throw notFound(`task ${ref}`)
+  const [task] = await db.select().from(tasks).where(eq(tasks.id, ref))
+  if (!task) throw notFound(`task ${ref}`)
+  const issue = await findIssueContext(db, actor, task.issueId)
+  return { task, issue }
+}
+
+export async function getTask(deps: Deps, actor: Actor, ref: string): Promise<Task> {
+  const { task } = await loadAccessTask(deps.db, actor, ref)
+  const now = await databaseNow(deps.db)
+  return oneTaskView(deps.db, task, now)
+}
+
+export async function listTasks(deps: Deps, actor: Actor, issueRef: string, query: ParsedQuery<"listTasks">) {
+  const issue = await findIssueContext(deps.db, actor, issueRef)
+  const now = await databaseNow(deps.db)
+  const limit = query.limit ?? 50
+  const offset = decodeCursor(query.cursor)
+  const state = sql`case when ${tasks.state} = 'claimed' and ${tasks.claimUntil} <= ${now.toISOString()}::timestamptz
+    then 'ready' else ${tasks.state} end`
+  const rows = await deps.db
+    .select()
+    .from(tasks)
+    .where(and(eq(tasks.issueId, issue.id), query.state?.length ? inArray(state, query.state) : undefined))
+    .orderBy(asc(tasks.createdAt), sql`${tasks.id}::numeric`)
+    .limit(limit + 1)
+    .offset(offset)
+  return {
+    items: await taskViews(deps.db, rows.slice(0, limit), now),
+    nextCursor: rows.length > limit ? encodeCursor(offset + limit) : null,
+  }
+}
+
+/** Every task of the given issues, oldest first: used by Pulse and other issue lists. */
+export async function listTasksForIssues(db: Db | Tx, issueIds: string[]): Promise<Task[]> {
+  const ids = [...new Set(issueIds)]
+  if (ids.length === 0) return []
+  const now = await databaseNow(db)
+  const rows = await db
+    .select()
+    .from(tasks)
+    .where(sql`${tasks.issueId} = any(${sql.param(ids)}::uuid[])`)
+    .orderBy(asc(tasks.createdAt), sql`${tasks.id}::numeric`)
+  return taskViews(db, rows, now)
+}
+
+/** Task progress per issue, computed from native task rows. */
+export async function taskCountsForIssues(db: Db | Tx, issueIds: string[]): Promise<Map<string, TaskCounts>> {
+  const ids = [...new Set(issueIds)]
+  const out = new Map<string, TaskCounts>()
+  for (const id of ids) out.set(id, { total: 0, completed: 0, blocked: 0, awaitingApproval: 0 })
+  if (ids.length === 0) return out
+  const rows = await db
+    .select({
+      issueId: tasks.issueId,
+      total: sql<number>`count(*) filter (where ${tasks.state} <> 'canceled')::int`,
+      completed: sql<number>`count(*) filter (where ${tasks.state} = 'completed')::int`,
+      blocked: sql<number>`count(*) filter (where ${tasks.state} = 'blocked')::int`,
+      awaitingApproval: sql<number>`count(*) filter (where ${tasks.state} = 'blocked' and ${tasks.blockedKind} = ${TASK_APPROVAL_KIND})::int`,
+    })
+    .from(tasks)
+    .where(inArray(tasks.issueId, ids))
+    .groupBy(tasks.issueId)
+  for (const { issueId, ...counts } of rows) out.set(issueId, counts)
+  return out
+}
+
+/** Tasks held by the approval gate, oldest first, across live projects. */
+export async function listPendingApprovals(deps: Deps, actor: Actor, query: ParsedQuery<"listApprovals">) {
+  const scope = query.project
+    ? (await findProject(deps.db, actor, query.project)).id
+    : actor.kind === "agent"
+      ? actor.projectScope
+      : null
+  const limit = query.limit ?? 50
+  const offset = decodeCursor(query.cursor)
+  const now = await databaseNow(deps.db)
+  const rows = await deps.db
+    .select({
+      task: tasks,
+      issue: { id: issues.id, number: issues.number, title: issues.title },
+      project: { id: projects.id, key: projects.key },
+    })
+    .from(tasks)
+    .innerJoin(issues, eq(tasks.issueId, issues.id))
+    .innerJoin(projects, eq(issues.projectId, projects.id))
+    .where(
+      and(
+        scope ? eq(projects.id, scope) : undefined,
+        eq(tasks.state, "blocked"),
+        eq(tasks.blockedKind, TASK_APPROVAL_KIND),
+        isNull(issues.archivedAt),
+        isNull(projects.archivedAt)
+      )
+    )
+    .orderBy(asc(tasks.createdAt), sql`${tasks.id}::numeric`)
+    .limit(limit + 1)
+    .offset(offset)
+
+  const views = await taskViews(
+    deps.db,
+    rows.map((row) => row.task),
+    now
+  )
+  const items = rows.map((row, index) => ({
+    task: views[index]!,
+    issue: {
+      id: row.issue.id,
+      key: issueKey(row.project.key, row.issue.number),
+      title: row.issue.title,
+      projectId: row.project.id,
+      projectKey: row.project.key,
+    },
+  }))
+
+  return {
+    items: items.slice(0, limit),
+    nextCursor: items.length > limit ? encodeCursor(offset + limit) : null,
+  }
+}
+
+// ── task mutation building blocks ───────────────────────────────────────────
+
+type MutationContext = {
+  tx: Tx
+  issue: IssueRow
+  task: TaskRow
+  now: Date
+}
+
+/**
+ * Runs a task mutation in one transaction, locking the issue first (the
+ * per-issue serialization point) and then the task row.
+ */
+async function withTaskLock<T>(
+  deps: Deps,
+  actor: Actor,
+  ref: string,
+  work: (ctx: MutationContext) => Promise<T>
+): Promise<T> {
+  const access = await loadAccessTask(deps.db, actor, ref)
+  return deps.db.transaction(async (tx) => {
+    const [issue] = await tx.select().from(issues).where(eq(issues.id, access.task.issueId)).for("update")
+    if (!issue) throw notFound(`task ${ref}`)
+    const [task] = await tx.select().from(tasks).where(eq(tasks.id, ref)).for("update")
+    if (!task) throw notFound(`task ${ref}`)
+    const now = await databaseNow(tx)
+    return work({ tx, issue, task, now })
+  })
+}
+
+async function validateNeeds(
+  tx: Tx,
+  issue: Pick<IssueRow, "id">,
+  issueKeyText: string,
+  raw: string[]
+): Promise<{ needs: string[]; allCompleted: boolean }> {
+  const needs = [...new Set(raw)]
+  if (needs.length === 0) return { needs, allCompleted: true }
+  const rows = await tx
+    .select({ id: tasks.id, state: tasks.state })
+    .from(tasks)
+    .where(and(eq(tasks.issueId, issue.id), inArray(tasks.id, needs)))
+  const byId = new Map(rows.map((row) => [row.id, row.state]))
+  const missing = needs.filter((id) => !byId.has(id))
+  if (missing.length > 0) {
+    throw badRequest(`needs: not tasks of ${issueKeyText}: ${missing.join(", ")}`)
+  }
+  const canceled = needs.filter((id) => byId.get(id) === "canceled")
+  if (canceled.length > 0) {
+    throw badRequest(`needs: canceled tasks can never complete: ${canceled.join(", ")}`)
+  }
+  return { needs, allCompleted: needs.every((id) => byId.get(id) === "completed") }
+}
+
+async function dependenciesMet(tx: Tx, taskId: string): Promise<boolean> {
+  const rows = await tx
+    .select({ state: tasks.state })
+    .from(taskDependencies)
+    .innerJoin(tasks, eq(taskDependencies.needsId, tasks.id))
+    .where(eq(taskDependencies.taskId, taskId))
+  return rows.every((row) => row.state === "completed")
+}
+
+function hashToken(token: string): string {
+  return createHash("sha256").update(token).digest("hex")
+}
+
+function verifyToken(token: string, hash: string | null): boolean {
+  if (!hash) return false
+  const got = Buffer.from(hashToken(token), "hex")
+  const want = Buffer.from(hash, "hex")
+  return got.length === want.length && timingSafeEqual(got, want)
+}
+
+function claimLost(ref: string, why = "the claim no longer holds"): never {
+  throw new ApiError("conflict", `task ${ref}: ${why}`)
+}
+
+function sameActor(a: ActorRef | null | undefined, b: ActorRef | null | undefined): boolean {
+  if (!a || !b || a.kind !== b.kind) return false
+  switch (a.kind) {
+    case "user":
+      return b.kind === "user" && a.userId === b.userId
+    case "agent":
+      return (
+        b.kind === "agent" &&
+        a.agentKeyId === b.agentKeyId &&
+        a.agentName === b.agentName &&
+        a.ownerUserId === b.ownerUserId
+      )
+    case "system":
+      return b.kind === "system" && a.name === b.name
+  }
+}
+
+function assertClaim(task: TaskRow, proof: { epoch?: number; token?: string }, actor: Actor, now: Date, ref: string) {
+  if (task.state !== "claimed" || !task.claimActor || !task.claimUntil || !task.tokenHash) {
+    claimLost(ref)
+  }
+  if (proof.epoch === undefined || proof.token === undefined) claimLost(ref)
+  if (task.epoch !== proof.epoch || !verifyToken(proof.token, task.tokenHash!)) claimLost(ref)
+  if (!sameActor(task.claimActor, actorRefOf(actor))) claimLost(ref)
+  if (task.claimUntil!.getTime() <= now.getTime()) claimLost(ref)
+}
+
+async function claimLocked(
+  tx: Tx,
+  task: TaskRow,
+  actor: Actor,
+  leaseSeconds: number | undefined,
+  now: Date
+): Promise<{ task: TaskRow; claim: { epoch: number; token: string; until: string } }> {
+  const state = effectiveState(task, now.getTime())
+  if (state === "claimed") throw new ApiError("conflict", `task ${task.id} is already claimed`)
+  if (state === "blocked") throw new ApiError("conflict", `task ${task.id} is blocked`)
+  if (state === "waiting") throw new ApiError("conflict", `task ${task.id} is waiting for its dependencies`)
+  if (state === "completed" || state === "failed" || state === "canceled") {
+    throw new ApiError("conflict", `task ${task.id} is ${state}`)
+  }
+  const ref = actorRefOf(actor)
+  const boardActor = boardActorIdOf(ref)
+  if (task.assignedTo !== null && task.assignedTo !== boardActor) {
+    throw new ApiError("conflict", `task ${task.id} is assigned to another actor`)
+  }
+  if (!(await dependenciesMet(tx, task.id))) {
+    throw new ApiError("conflict", `task ${task.id} is waiting for its dependencies`)
+  }
+  const token = randomBytes(24).toString("base64url")
+  const until = new Date(now.getTime() + (leaseSeconds ?? DEFAULT_LEASE_SECONDS) * 1000)
+  const epoch = task.epoch + 1
+  const [updated] = await tx
+    .update(tasks)
+    .set({
+      state: "claimed",
+      epoch,
+      claimActor: ref,
+      lastActor: ref,
+      claimUntil: until,
+      tokenHash: hashToken(token),
+      blockedKind: null,
+      blockedReason: null,
+      updatedAt: now,
+    })
+    .where(eq(tasks.id, task.id))
+    .returning()
+  return { task: updated!, claim: { epoch, token, until: until.toISOString() } }
+}
+
+async function addTaskHistory(
+  tx: Tx,
+  issue: IssueRow,
+  task: TaskRow,
+  event: string,
+  state: TaskState | null,
+  detail: string | null,
+  actor: ActorRef | null
+) {
+  await addHistory(tx, issue.projectId, issue.id, {
+    kind: "task_event",
+    actor,
+    task: { id: task.id, title: firstLine(task.text) },
+    event,
+    state,
+    detail,
+  })
+}
+
+async function recordTaskChange(
+  tx: Tx,
+  projectId: string,
+  issueId: string,
+  actor: Actor | null,
+  event: string,
+  task: TaskRow,
+  state: TaskState,
+  extra: BordEventData = {}
+) {
+  await recordEvent(tx, {
+    type: "task.changed",
+    actor,
+    projectId,
+    issueId,
+    messageId: task.id,
+    data: {
+      taskId: task.id,
+      taskState: state,
+      boardEvent: event,
+      ...extra,
+    },
+  })
+}
+
+async function recordReply(tx: Tx, issue: IssueRow, actor: Actor, messageId: string, mentions: string[] = []) {
+  await recordEvent(tx, {
+    type: "comment.created",
+    actor,
+    projectId: issue.projectId,
+    issueId: issue.id,
+    messageId,
+    data: { mentions },
+  })
+}
+
+async function releaseDependents(tx: Tx, issue: IssueRow, completedTaskId: string, now: Date) {
+  const edges = await tx
+    .select({ taskId: taskDependencies.taskId })
+    .from(taskDependencies)
+    .where(eq(taskDependencies.needsId, completedTaskId))
+  const candidateIds = [...new Set(edges.map((edge) => edge.taskId))]
+  if (candidateIds.length === 0) return
+
+  const rows = await tx
+    .select()
+    .from(tasks)
+    .where(and(eq(tasks.issueId, issue.id), inArray(tasks.id, candidateIds), eq(tasks.state, "waiting")))
+    .orderBy(asc(tasks.createdAt), sql`${tasks.id}::numeric`)
+  if (rows.length === 0) return
+
+  const deps = await tx
+    .select({ taskId: taskDependencies.taskId, state: tasks.state })
+    .from(taskDependencies)
+    .innerJoin(tasks, eq(taskDependencies.needsId, tasks.id))
+    .where(
+      inArray(
+        taskDependencies.taskId,
+        rows.map((row) => row.id)
+      )
+    )
+  const statesByTask = new Map<string, TaskState[]>()
+  for (const dep of deps) {
+    const states = statesByTask.get(dep.taskId) ?? []
+    states.push(dep.state)
+    statesByTask.set(dep.taskId, states)
+  }
+
+  for (const row of rows) {
+    const states = statesByTask.get(row.id) ?? []
+    if (!states.every((state) => state === "completed")) continue
+    const [updated] = await tx
+      .update(tasks)
+      .set({ state: "ready", updatedAt: now })
+      .where(eq(tasks.id, row.id))
+      .returning()
+    if (!updated) continue
+    await addTaskHistory(tx, issue, updated, "task.ready", "ready", null, BORD_SYSTEM_ACTOR)
+    await recordTaskChange(tx, issue.projectId, issue.id, null, "task.ready", updated, "ready")
+  }
+}
+
+async function derive(tx: Tx, issueId: string, trigger: DerivedTrigger): Promise<void> {
+  await applyDerivedStateIn(tx, issueId, trigger)
+}
+
+// ── operations ──────────────────────────────────────────────────────────────
 
 export async function createTask(
   deps: Deps,
   actor: Actor,
   issueRef: string,
-  body: ParsedBody<"createTask">
+  body: ParsedBody<"createTask">,
+  requestKey?: string
 ): Promise<CreatedTask> {
   const issue = await findIssueContext(deps.db, actor, issueRef)
   if (issue.archived) throw new ApiError("conflict", `${issue.key} is archived`)
-  const gw = deps.board.gateway.as(actor)
-  const labels = boardLabels(body.labels)
+  const labels = userLabels(body.labels)
 
-  if (body.needs.length) {
-    const ours = new Set((await issueTaskMessages((q) => gw.tasks.list(q), issue)).map((m) => m.id))
-    const foreign = body.needs.filter((id) => !ours.has(id))
-    if (foreign.length) throw badRequest(`needs: not tasks of ${issue.key}: ${foreign.join(", ")}`)
-  }
-
-  // The approval gate: an agent's task is created, then held for a person.
-  const gated = actor.kind === "agent" && issue.requireAgentTaskApproval
-  const claim = body.claim && !gated
-  const created = await gw.tasks.create({
-    channel: issue.channel,
-    text: body.text,
-    labels: { ...labels, "bord.kind": "task", [TASK_ISSUE_LABEL]: issue.id, "bord.key": issue.key },
-    needs: body.needs,
-    ...(body.assignedTo ? { for: body.assignedTo } : {}),
-    ...(claim ? { claim: true, ...(body.lease ? { lease: body.lease } : {}) } : {}),
-  })
-  let message = created.task
-  let boardEvent = claim ? "task.claimed" : "task.created"
-  if (gated) {
-    try {
-      message = await gw.tasks.block(message.id, {
-        kind: TASK_APPROVAL_KIND,
-        reason: `${issue.key} requires a person to approve tasks agents create`,
-      })
-      boardEvent = "task.blocked"
-    } catch (error) {
-      // Don't leave an unapproved task claimable.
-      await deps.board.gateway
-        .as(actor)
-        .tasks.cancel(message.id, { reason: "couldn't hold it for approval" })
-        .catch(() => {})
-      throw error
+  return deps.db.transaction(async (tx) => {
+    const reservation = await reserveCreate(tx, actor, "task", issue.id, body, requestKey)
+    if (reservation?.replay) {
+      const [row] = await tx
+        .select()
+        .from(tasks)
+        .where(and(eq(tasks.id, reservation.id), eq(tasks.issueId, issue.id)))
+      if (!row) throw notFound("task")
+      return { task: await oneTaskView(tx, row, await databaseNow(tx)), claim: null }
     }
-  }
+    const [project] = await tx
+      .select({
+        id: projects.id,
+        archivedAt: projects.archivedAt,
+        requireAgentTaskApproval: projects.requireAgentTaskApproval,
+      })
+      .from(projects)
+      .where(eq(projects.id, issue.projectId))
+      .for("share")
+    if (!project) throw notFound(`issue ${issueRef}`)
+    const [locked] = await tx.select().from(issues).where(eq(issues.id, issue.id)).for("update")
+    if (!locked) throw notFound(`issue ${issueRef}`)
+    if (project.archivedAt || locked.archivedAt) throw new ApiError("conflict", `${issue.key} is archived`)
+    const now = await databaseNow(tx)
 
-  await afterTaskChange(
-    deps,
-    actor,
-    issue,
-    message,
-    boardEvent,
-    { claimed: claim },
-    gated ? "awaiting_approval" : undefined
-  )
-  const [task] = await toTasks(deps.db, [message])
-  return {
-    task: task!,
-    claim: created.claim
-      ? { epoch: created.claim.epoch, token: created.claim.token, until: created.claim.until }
-      : null,
-  }
-}
+    const { needs, allCompleted } = await validateNeeds(tx, locked, issue.key, body.needs)
+    const gated = actor.kind === "agent" && project.requireAgentTaskApproval
+    const initial: TaskState = gated ? "blocked" : allCompleted ? "ready" : "waiting"
+    const ref = actorRefOf(actor)
 
-/** Runs a board task operation as the caller, then records it and re-derives the issue. */
-async function operate(
-  deps: Deps,
-  actor: Actor,
-  ref: string,
-  op: (
-    gw: BoardActorClient,
-    loaded: { message: MessageView; issue: IssueContext }
-  ) => Promise<{ message: MessageView; boardEvent: string; trigger?: DerivedTrigger; note?: string } | null>
-): Promise<{ message: MessageView; issue: IssueContext }> {
-  const gw = deps.board.gateway.as(actor)
-  const loaded = await loadTask(deps, actor, gw, ref)
-  const done = await op(gw, loaded)
-  if (!done) return loaded
-  await afterTaskChange(deps, actor, loaded.issue, done.message, done.boardEvent, done.trigger ?? {}, done.note)
-  return { message: done.message, issue: loaded.issue }
-}
+    const [inserted] = await tx
+      .insert(tasks)
+      .values({
+        id: reservation?.id,
+        issueId: issue.id,
+        text: body.text,
+        state: initial,
+        labels,
+        createdBy: ref,
+        lastActor: ref,
+        assignedTo: body.assignedTo ?? null,
+        epoch: 0,
+        ...(gated
+          ? {
+              blockedKind: TASK_APPROVAL_KIND,
+              blockedReason: `${issue.key} requires a person to approve tasks agents create`,
+            }
+          : {}),
+        createdAt: now,
+        updatedAt: now,
+      })
+      .returning()
+    let task = inserted!
+    if (needs.length > 0) {
+      await tx
+        .insert(taskDependencies)
+        .values(needs.map((needsId, position) => ({ taskId: task.id, needsId, position })))
+    }
 
-async function one(deps: Deps, message: MessageView): Promise<Task> {
-  return (await toTasks(deps.db, [message]))[0]!
+    await addTaskHistory(tx, locked, task, "task.created", task.state, null, ref)
+
+    if (gated) {
+      await recordTaskChange(tx, locked.projectId, locked.id, actor, "task.blocked", task, task.state, {
+        note: "awaiting_approval",
+      })
+      await derive(tx, locked.id, {})
+      return { task: await oneTaskView(tx, task, now), claim: null }
+    }
+
+    await recordTaskChange(tx, locked.projectId, locked.id, actor, "task.created", task, task.state)
+
+    let claim: { epoch: number; token: string; until: string } | null = null
+    if (body.claim && task.state === "ready") {
+      const outcome = await claimLocked(tx, task, actor, body.lease, now)
+      task = outcome.task
+      claim = outcome.claim
+      await addTaskHistory(tx, locked, task, "task.claimed", "claimed", null, ref)
+      await recordTaskChange(tx, locked.projectId, locked.id, actor, "task.claimed", task, "claimed")
+    }
+    await derive(tx, locked.id, { claimed: claim !== null })
+    return { task: await oneTaskView(tx, task, now), claim }
+  })
 }
 
 export async function claimTask(
@@ -569,13 +622,19 @@ export async function claimTask(
   ref: string,
   body: ParsedBody<"claimTask">
 ): Promise<ClaimedTask> {
-  let claim: { epoch: number; token: string; until: string } | undefined
-  const { message } = await operate(deps, actor, ref, async (gw) => {
-    const out = await gw.tasks.claim(ref, body.lease ? { lease: body.lease } : {})
-    claim = out.claim
-    return { message: out.task, boardEvent: "task.claimed", trigger: { claimed: true } }
+  return withTaskLock(deps, actor, ref, async ({ tx, issue, task, now }) => {
+    const outcome = await claimLocked(tx, task, actor, body.lease, now)
+    const actorRefValue = actorRefOf(actor)
+    await addTaskHistory(tx, issue, outcome.task, "task.claimed", "claimed", null, actorRefValue)
+    await recordTaskChange(tx, issue.projectId, issue.id, actor, "task.claimed", outcome.task, "claimed")
+    await derive(tx, issue.id, { claimed: true })
+    return {
+      task: await oneTaskView(tx, outcome.task, now),
+      epoch: outcome.claim.epoch,
+      token: outcome.claim.token,
+      until: outcome.claim.until,
+    }
   })
-  return { task: await one(deps, message), epoch: claim!.epoch, token: claim!.token, until: claim!.until }
 }
 
 export async function renewTask(
@@ -584,110 +643,314 @@ export async function renewTask(
   ref: string,
   body: ParsedBody<"renewTask">
 ): Promise<RenewedTask> {
-  const gw = deps.board.gateway.as(actor)
-  await loadTask(deps, actor, gw, ref)
-  // A renewal is bookkeeping: no event, nothing to derive.
-  const out = await gw.tasks.renew(ref, body)
-  return { task: await one(deps, out.task), until: out.until }
+  return withTaskLock(deps, actor, ref, async ({ tx, task, now }) => {
+    assertClaim(task, body, actor, now, ref)
+    const until = new Date(now.getTime() + (body.lease ?? DEFAULT_LEASE_SECONDS) * 1000)
+    const [updated] = await tx
+      .update(tasks)
+      .set({ claimUntil: until, updatedAt: now })
+      .where(eq(tasks.id, task.id))
+      .returning()
+    // A renewal is bookkeeping: no event or history entry.
+    return { task: await oneTaskView(tx, updated!, now), until: until.toISOString() }
+  })
 }
 
 export async function releaseTask(deps: Deps, actor: Actor, ref: string, body: ParsedBody<"releaseTask">) {
-  const { message } = await operate(deps, actor, ref, async (gw) => ({
-    message: await gw.tasks.release(ref, body),
-    boardEvent: "task.released",
-  }))
-  return one(deps, message)
+  return withTaskLock(deps, actor, ref, async ({ tx, issue, task, now }) => {
+    assertClaim(task, body, actor, now, ref)
+    const [updated] = await tx
+      .update(tasks)
+      .set({
+        state: "ready",
+        claimActor: null,
+        claimUntil: null,
+        tokenHash: null,
+        blockedKind: null,
+        blockedReason: null,
+        lastActor: actorRefOf(actor),
+        updatedAt: now,
+      })
+      .where(eq(tasks.id, task.id))
+      .returning()
+    await addTaskHistory(tx, issue, updated!, "task.released", "ready", null, actorRefOf(actor))
+    await recordTaskChange(tx, issue.projectId, issue.id, actor, "task.released", updated!, "ready")
+    await derive(tx, issue.id, {})
+    return oneTaskView(tx, updated!, now)
+  })
 }
 
 export async function completeTask(deps: Deps, actor: Actor, ref: string, body: ParsedBody<"completeTask">) {
-  const { message } = await operate(deps, actor, ref, async (gw) => ({
-    message: await gw.tasks.complete(ref, body),
-    boardEvent: "task.completed",
-    trigger: { completed: true },
-  }))
-  return one(deps, message)
+  return withTaskLock(deps, actor, ref, async ({ tx, issue, task, now }) => {
+    assertClaim(task, body, actor, now, ref)
+    const [updated] = await tx
+      .update(tasks)
+      .set({
+        state: "completed",
+        result: body.result,
+        reason: null,
+        claimActor: null,
+        claimUntil: null,
+        tokenHash: null,
+        blockedKind: null,
+        blockedReason: null,
+        lastActor: actorRefOf(actor),
+        updatedAt: now,
+      })
+      .where(eq(tasks.id, task.id))
+      .returning()
+    await addTaskHistory(tx, issue, updated!, "task.completed", "completed", body.result, actorRefOf(actor))
+    await recordTaskChange(tx, issue.projectId, issue.id, actor, "task.completed", updated!, "completed")
+    await releaseDependents(tx, issue, task.id, now)
+    await derive(tx, issue.id, { completed: true })
+    return oneTaskView(tx, updated!, now)
+  })
 }
 
 export async function failTask(deps: Deps, actor: Actor, ref: string, body: ParsedBody<"failTask">) {
-  const { message } = await operate(deps, actor, ref, async (gw) => ({
-    message: await gw.tasks.fail(ref, body),
-    boardEvent: "task.failed",
-  }))
-  return one(deps, message)
+  return withTaskLock(deps, actor, ref, async ({ tx, issue, task, now }) => {
+    assertClaim(task, body, actor, now, ref)
+    const [updated] = await tx
+      .update(tasks)
+      .set({
+        state: "failed",
+        reason: body.reason,
+        result: null,
+        claimActor: null,
+        claimUntil: null,
+        tokenHash: null,
+        blockedKind: null,
+        blockedReason: null,
+        lastActor: actorRefOf(actor),
+        updatedAt: now,
+      })
+      .where(eq(tasks.id, task.id))
+      .returning()
+    await addTaskHistory(tx, issue, updated!, "task.failed", "failed", body.reason, actorRefOf(actor))
+    await recordTaskChange(tx, issue.projectId, issue.id, actor, "task.failed", updated!, "failed")
+    await derive(tx, issue.id, {})
+    return oneTaskView(tx, updated!, now)
+  })
 }
 
 export async function blockTask(deps: Deps, actor: Actor, ref: string, body: ParsedBody<"blockTask">) {
-  const { message } = await operate(deps, actor, ref, async (gw) => ({
-    message: await gw.tasks.block(ref, {
-      kind: TASK_QUESTION_KIND,
-      reason: body.question,
-      ...(body.epoch !== undefined ? { epoch: body.epoch } : {}),
-      ...(body.token !== undefined ? { token: body.token } : {}),
-    }),
-    boardEvent: "task.blocked",
-  }))
-  return one(deps, message)
+  return withTaskLock(deps, actor, ref, async ({ tx, issue, task, now }) => {
+    if (task.state === "claimed" || body.token !== undefined || body.epoch !== undefined)
+      assertClaim(task, body, actor, now, ref)
+    else if (task.state === "completed" || task.state === "failed" || task.state === "canceled") {
+      throw new ApiError("conflict", `task ${ref} is ${task.state}`)
+    } else if (task.state === "blocked") {
+      throw new ApiError("conflict", `task ${ref} is already blocked`)
+    }
+    const [updated] = await tx
+      .update(tasks)
+      .set({
+        state: "blocked",
+        blockedKind: TASK_QUESTION_KIND,
+        blockedReason: body.question,
+        claimActor: null,
+        claimUntil: null,
+        tokenHash: null,
+        lastActor: actorRefOf(actor),
+        updatedAt: now,
+      })
+      .where(eq(tasks.id, task.id))
+      .returning()
+    await addTaskHistory(tx, issue, updated!, "task.blocked", "blocked", body.question, actorRefOf(actor))
+    await recordTaskChange(tx, issue.projectId, issue.id, actor, "task.blocked", updated!, "blocked", {
+      note: `a task asks: ${body.question}`,
+    })
+    await derive(tx, issue.id, {})
+    return oneTaskView(tx, updated!, now)
+  })
+}
+
+async function unblockLocked(
+  tx: Tx,
+  issue: IssueRow,
+  task: TaskRow,
+  actor: Actor,
+  now: Date,
+  event: string,
+  detail: string | null,
+  extra: BordEventData = {}
+): Promise<TaskRow> {
+  const nextState: TaskState = (await dependenciesMet(tx, task.id)) ? "ready" : "waiting"
+  const [updated] = await tx
+    .update(tasks)
+    .set({
+      state: nextState,
+      claimActor: null,
+      claimUntil: null,
+      tokenHash: null,
+      blockedKind: null,
+      blockedReason: null,
+      lastActor: actorRefOf(actor),
+      updatedAt: now,
+    })
+    .where(eq(tasks.id, task.id))
+    .returning()
+  await addTaskHistory(tx, issue, updated!, event, nextState, detail, actorRefOf(actor))
+  await recordTaskChange(tx, issue.projectId, issue.id, actor, event, updated!, nextState, extra)
+  await derive(tx, issue.id, {})
+  return updated!
 }
 
 export async function unblockTask(deps: Deps, actor: Actor, ref: string, body: ParsedBody<"unblockTask">) {
-  const { message } = await operate(deps, actor, ref, async (gw, { message }) => {
-    const task = message.task!
-    if (task.state === "blocked" && task.blocked?.kind === TASK_APPROVAL_KIND && actor.kind === "agent") {
+  return withTaskLock(deps, actor, ref, async ({ tx, issue, task, now }) => {
+    if (task.state === "blocked" && task.blockedKind === TASK_APPROVAL_KIND && actor.kind === "agent") {
       throw forbidden("agents can't release a task held for approval: a person approves it")
     }
-    if (body.answer) await gw.reply(ref, { text: body.answer })
-    if (task.state !== "blocked") return null
-    return { message: await gw.tasks.unblock(ref), boardEvent: "task.unblocked" }
+    if (task.state !== "blocked") return oneTaskView(tx, task, now)
+    if (body.answer) {
+      const reply = await insertMessage(tx, actor, issue.projectId, issue.id, body.answer, {
+        id: task.id,
+        title: firstLine(task.text),
+      })
+      await recordReply(tx, issue, actor, reply.id, await resolveMentions(tx, reply.body))
+    }
+    const updated = await unblockLocked(tx, issue, task, actor, now, "task.unblocked", null)
+    return oneTaskView(tx, updated, now)
   })
-  return one(deps, message)
 }
 
 export async function cancelTask(deps: Deps, actor: Actor, ref: string, body: ParsedBody<"cancelTask">) {
   if (actor.kind === "agent") throw forbidden("agents can't cancel tasks: ask a person")
-  const { message } = await operate(deps, actor, ref, async (gw) => ({
-    message: await gw.tasks.cancel(ref, body),
-    boardEvent: "task.canceled",
-  }))
-  return one(deps, message)
+  return withTaskLock(deps, actor, ref, async ({ tx, issue, task, now }) => {
+    if (task.state === "completed") throw new ApiError("conflict", `task ${ref} is already completed`)
+    if (task.state === "canceled") return oneTaskView(tx, task, now)
+    const [updated] = await tx
+      .update(tasks)
+      .set({
+        state: "canceled",
+        reason: body.reason,
+        claimActor: null,
+        claimUntil: null,
+        tokenHash: null,
+        blockedKind: null,
+        blockedReason: null,
+        lastActor: actorRefOf(actor),
+        updatedAt: now,
+      })
+      .where(eq(tasks.id, task.id))
+      .returning()
+    await addTaskHistory(tx, issue, updated!, "task.canceled", "canceled", body.reason, actorRefOf(actor))
+    await recordTaskChange(tx, issue.projectId, issue.id, actor, "task.canceled", updated!, "canceled")
+    await derive(tx, issue.id, {})
+    return oneTaskView(tx, updated!, now)
+  })
+}
+
+export async function reopenTask(
+  deps: Deps,
+  actor: Actor,
+  ref: string,
+  input: { guidance?: string } = {}
+): Promise<Task> {
+  if (actor.kind === "agent") throw forbidden("agents can't reopen tasks: ask a person")
+  return withTaskLock(deps, actor, ref, async ({ tx, issue, task, now }) => {
+    if (task.state !== "failed") {
+      throw new ApiError("conflict", `task ${ref} isn't failed`)
+    }
+    if (input.guidance) {
+      const reply = await insertMessage(tx, actor, issue.projectId, issue.id, input.guidance, {
+        id: task.id,
+        title: firstLine(task.text),
+      })
+      await recordReply(tx, issue, actor, reply.id, await resolveMentions(tx, reply.body))
+    }
+    const nextState: TaskState = (await dependenciesMet(tx, task.id)) ? "ready" : "waiting"
+    const [updated] = await tx
+      .update(tasks)
+      .set({
+        state: nextState,
+        result: null,
+        reason: null,
+        claimActor: null,
+        claimUntil: null,
+        tokenHash: null,
+        blockedKind: null,
+        blockedReason: null,
+        lastActor: actorRefOf(actor),
+        updatedAt: now,
+      })
+      .where(eq(tasks.id, task.id))
+      .returning()
+    await addTaskHistory(tx, issue, updated!, "task.reopened", nextState, null, actorRefOf(actor))
+    await recordTaskChange(tx, issue.projectId, issue.id, actor, "task.reopened", updated!, nextState)
+    await derive(tx, issue.id, {})
+    return oneTaskView(tx, updated!, now)
+  })
 }
 
 export async function approveTask(deps: Deps, actor: Actor, ref: string) {
-  const { message } = await operate(deps, actor, ref, async (gw, { message }) => {
-    const task = message.task!
-    if (task.state !== "blocked" || task.blocked?.kind !== TASK_APPROVAL_KIND) {
+  if (actor.kind === "agent") throw forbidden("agents can't approve tasks: a person approves it")
+  return withTaskLock(deps, actor, ref, async ({ tx, issue, task, now }) => {
+    if (task.state !== "blocked" || task.blockedKind !== TASK_APPROVAL_KIND) {
       throw new ApiError("conflict", `task ${ref} isn't awaiting approval`)
     }
-    return { message: await gw.tasks.unblock(ref), boardEvent: "task.unblocked", note: "approved" }
+    const updated = await unblockLocked(tx, issue, task, actor, now, "task.unblocked", "approved", { note: "approved" })
+    return oneTaskView(tx, updated, now)
   })
-  return one(deps, message)
 }
 
-/** Appends `task.changed`, then re-derives the issue's state from its tasks. */
-async function afterTaskChange(
-  deps: Deps,
-  actor: Actor,
-  issue: IssueContext,
-  message: MessageView,
-  boardEvent: string,
-  trigger: DerivedTrigger,
-  note?: string
-) {
-  await recordEvent(deps.db, {
-    type: "task.changed",
-    actor,
-    projectId: issue.projectId,
-    issueId: issue.id,
-    messageId: message.id,
-    data: {
-      taskId: message.id,
-      taskState: effectiveState(message),
-      boardEvent,
-      boardVersion: message.version,
-      ...(note ? { note } : {}),
-    },
-  })
-  await applyDerivedState({ db: deps.db, board: systemBoard(deps.board.team) }, issue.id, trigger)
+/**
+ * Expires lapsed claims in the background. Returns how many rows changed.
+ * A task claimed by a lapsed lease is claimable without this sweep; the sweep
+ * persists `ready`, writes the expiry event/history and re-derives the issue.
+ * Issues locked by a concurrent API request are skipped until the next pass;
+ * candidates are claimed with SKIP LOCKED so workers don't pile up.
+ */
+export async function expireLeases(db: Db): Promise<number> {
+  const candidates = await db
+    .select({ id: tasks.id, issueId: tasks.issueId })
+    .from(tasks)
+    .where(and(eq(tasks.state, "claimed"), sql`${tasks.claimUntil} <= now()`))
+    .orderBy(asc(tasks.claimUntil), sql`${tasks.id}::numeric`)
+    .limit(500)
+
+  let expired = 0
+  for (const candidate of candidates) {
+    const handled = await db.transaction(async (tx) => {
+      const [issue] = await tx
+        .select()
+        .from(issues)
+        .where(eq(issues.id, candidate.issueId))
+        .for("update", { skipLocked: true })
+      if (!issue) return false
+      const [task] = await tx.select().from(tasks).where(eq(tasks.id, candidate.id)).for("update")
+      if (!task || task.state !== "claimed" || !task.claimUntil) return false
+      const now = await databaseNow(tx)
+      if (task.claimUntil.getTime() > now.getTime()) return false
+      const claimUntil = task.claimUntil.toISOString()
+      const claimActor = task.claimActor
+      const [updated] = await tx
+        .update(tasks)
+        .set({
+          state: "ready",
+          claimActor: null,
+          claimUntil: null,
+          tokenHash: null,
+          blockedKind: null,
+          blockedReason: null,
+          updatedAt: now,
+        })
+        .where(eq(tasks.id, task.id))
+        .returning()
+      const note = `the claim by ${boardActorIdOf(claimActor) ?? "an unknown actor"} ran out at ${claimUntil}`
+      await addTaskHistory(tx, issue, updated!, "task.expired", "ready", null, BORD_SYSTEM_ACTOR)
+      await recordTaskChange(tx, issue.projectId, issue.id, null, "lease.lapsed", updated!, "ready", {
+        note,
+      })
+      await derive(tx, issue.id, {})
+      return true
+    })
+    if (handled) expired++
+  }
+  return expired
 }
+
+// ── small helpers ───────────────────────────────────────────────────────────
 
 function encodeCursor(offset: number) {
   return Buffer.from(JSON.stringify({ o: offset })).toString("base64url")

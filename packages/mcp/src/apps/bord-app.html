@@ -643,7 +643,7 @@
     const hasGraph = tasks.some((t) => t.needs && t.needs.length)
     // blocked / claimed first: what needs a person or is moving now
     const rank = { blocked: 0, failed: 1, claimed: 2, ready: 3, waiting: 4, completed: 5, canceled: 6 }
-    const sorted = tasks.slice().sort((a, b) => (rank[a.state] - rank[b.state]) || (Number(a.id) - Number(b.id)))
+    const sorted = tasks.slice().sort((a, b) => (rank[a.state] - rank[b.state]) || (a.id.length - b.id.length || a.id.localeCompare(b.id)))
     return '<section class="sec"><div class="sec-h"><h3>Tasks</h3><span class="count">' + live.length + "</span></div>" + stack +
       (hasGraph ? dag(tasks) : "") +
       '<div class="tasks">' + sorted.map((t) => taskRow(t, issueKey)).join("") + "</div>" +

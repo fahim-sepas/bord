@@ -1,5 +1,6 @@
 import { BordApiError } from "@bord/sdk"
-import type { MessageView, ThreadView } from "@vercel/board"
+import { activity } from "@bord/db"
+import { asc, eq } from "drizzle-orm"
 import { Hono } from "hono"
 import { afterAll, beforeAll, describe, expect, it } from "vitest"
 import type { AppEnv } from "../src/deps.ts"
@@ -25,40 +26,19 @@ afterAll(async () => {
   await api?.stop()
 })
 
-async function boardThread(as: string, id: string): Promise<ThreadView> {
-  const res = await api.request(`/api/board/messages/${id}`, { headers: { "x-bord-user": as } })
-  expect(res.status).toBe(200)
-  return (await res.json()) as ThreadView
+async function issueCreated(issueId: string) {
+  const rows = await api.db.select().from(activity).where(eq(activity.issueId, issueId)).orderBy(asc(activity.position))
+  return rows.find((row) => row.entry.kind === "issue_created")!
 }
 
-describe("board on postgres()", () => {
-  it("posts a message and reads it back, as the caller", async () => {
-    const post = await api.request("/api/board/messages", {
-      method: "POST",
-      headers: { "x-bord-user": alice.id, "content-type": "application/json" },
-      body: JSON.stringify({ channel: "scratch", text: "hello board" }),
-    })
-    expect(post.status).toBe(201)
-    const { message } = (await post.json()) as { message: MessageView }
-
-    const thread = await boardThread(ronin.id, message.id)
-    expect(thread.message.text).toBe("hello board")
-    expect(thread.message.author).toMatchObject({ kind: "person", handle: "alice" })
+describe("native issue threads", () => {
+  it("no longer mounts the old Board protocol", async () => {
+    for (const path of ["/api/board/me", "/api/board/messages", "/api/board/tasks"]) {
+      expect((await api.request(path, { headers: { "x-bord-user": alice.id } })).status).toBe(404)
+    }
   })
 
-  it("refuses requests it can't attribute, and ignores forged identity headers", async () => {
-    expect((await api.request("/api/board/me")).status).toBe(401)
-    const forged = await api.request("/api/board/me", {
-      headers: { "x-bord-internal": "guess", "x-bord-principal-user": ronin.id, "x-bord-principal-handle": "ronin" },
-    })
-    expect(forged.status).toBe(401)
-    const profile = await api.request("/api/board/me", { headers: { "x-bord-user": alice.id, "x-board-profile": "mallory" } })
-    expect(await profile.json()).toMatchObject({ handle: "alice", profile: null })
-  })
-})
-
-describe("issue create → board thread", () => {
-  it("creates the issue, numbers it per project, and opens its thread as the person", async () => {
+  it("creates the issue, numbers it per project, and opens its native thread as the person", async () => {
     const issue = await api.as(alice).issues.create({
       project: "API",
       title: "Login fails on Safari",
@@ -78,27 +58,35 @@ describe("issue create → board thread", () => {
     })
     expect(issue.boardThreadId).toBeTruthy()
 
-    const thread = await boardThread(ronin.id, issue.boardThreadId!)
-    expect(thread.message.channel).toBe("projects/api")
-    expect(thread.message.text).toContain("**API-1** Login fails on Safari")
-    expect(thread.message.labels).toMatchObject({ "bord.kind": "issue", "bord.issue": issue.id, "bord.key": "API-1" })
-    expect(thread.message.author).toMatchObject({ kind: "person", handle: "alice" })
+    const created = await issueCreated(issue.id)
+    expect(created).toMatchObject({ projectId: issue.projectId, issueId: issue.id, taskId: null })
+    expect(created.entry).toMatchObject({
+      id: issue.boardThreadId,
+      kind: "issue_created",
+      actor: { kind: "user", username: "alice" },
+      project: { id: issue.projectId, key: "API" },
+      issue: { id: issue.id, key: issue.key, title: "Login fails on Safari" },
+    })
 
     expect(await api.as(ronin).issues.get("API-1")).toEqual(issue)
     expect(await api.as(ronin).issues.get(issue.id)).toEqual(issue)
   })
 
-  it("an agent's issue is 'claude via ronin' in our api and on board", async () => {
+  it("an agent's issue is 'claude via ronin' in our api and in its native history", async () => {
     const issue = await api.asAgent(claudeKey).issues.create({ project: "API", title: "Flaky test in auth suite" })
     expect(issue.key).toBe("API-2")
-    expect(issue.createdBy).toMatchObject({ kind: "agent", agentName: "claude", ownerUsername: "ronin", displayName: "claude via ronin" })
+    expect(issue.createdBy).toMatchObject({
+      kind: "agent",
+      agentName: "claude",
+      ownerUsername: "ronin",
+      displayName: "claude via ronin",
+    })
 
-    const thread = await boardThread(alice.id, issue.boardThreadId!)
-    expect(thread.message.author).toMatchObject({ kind: "agent", name: "claude", handle: "ronin/claude", via: { name: "ronin" } })
-    expect(issue.createdBy.kind).toBe("agent")
-    if (issue.createdBy.kind === "agent") {
-      expect(thread.message.by).toMatchObject({ actor: issue.createdBy.boardActorId })
-    }
+    const created = await issueCreated(issue.id)
+    expect(created.entry).toMatchObject({
+      kind: "issue_created",
+      actor: { kind: "agent", agentName: "claude", ownerUsername: "ronin", displayName: "claude via ronin" },
+    })
   })
 
   it("numbers each project separately and filters the list", async () => {
@@ -112,7 +100,9 @@ describe("issue create → board thread", () => {
     expect((await api.as(ronin).issues.list({ project: ["WEB"] })).items.map((i) => i.key)).toEqual(["WEB-1"])
     expect((await api.as(ronin).issues.list({ ...mine, state: ["todo"] })).items.map((i) => i.key)).toEqual(["WEB-1"])
     expect((await api.as(alice).issues.list({ ...mine, assignee: ["me"] })).items.map((i) => i.key)).toEqual(["API-1"])
-    expect((await api.as(ronin).issues.list({ ...mine, label: ["type=bug"] })).items.map((i) => i.key)).toEqual(["API-1"])
+    expect((await api.as(ronin).issues.list({ ...mine, label: ["type=bug"] })).items.map((i) => i.key)).toEqual([
+      "API-1",
+    ])
     expect((await api.as(ronin).issues.list({ ...mine, q: "safari" })).items.map((i) => i.key)).toEqual(["API-1"])
 
     const page1 = await api.as(ronin).issues.list({ ...mine, sort: "created_asc", limit: 2 })
@@ -122,7 +112,7 @@ describe("issue create → board thread", () => {
     expect(page2.nextCursor).toBeNull()
   })
 
-  it("keeps a project-scoped agent inside its project, on our api and on board", async () => {
+  it("keeps a project-scoped agent inside its project", async () => {
     const web = await api.as(ronin).projects.get("WEB")
     const scoped = await api.agentKey(ronin, "webbot", web.id)
     const bot = api.asAgent(scoped)
@@ -131,13 +121,7 @@ describe("issue create → board thread", () => {
     await expect(bot.issues.get("API-1")).rejects.toMatchObject({ status: 404 })
     await expect(bot.issues.create({ project: "API", title: "nope" })).rejects.toMatchObject({ status: 404 })
     expect((await bot.issues.create({ project: "WEB", title: "allowed" })).key).toBe("WEB-2")
-
-    const outside = await api.request("/api/board/messages", {
-      method: "POST",
-      headers: { authorization: `Bearer ${scoped}`, "content-type": "application/json" },
-      body: JSON.stringify({ channel: "projects/api", text: "sneaky" }),
-    })
-    expect(outside.status).toBe(403)
+    await expect(bot.comments.create("API-1", { body: "sneaky" })).rejects.toMatchObject({ status: 404 })
   })
 })
 
@@ -158,7 +142,11 @@ describe("contract enforcement", () => {
     mountContract(app, {}, { validateResponses: true })
     app.onError((error, c) => c.json((error as ApiError).toBody(), (error as ApiError).status as 400))
     expect((await app.request("/api/v1/issues/API-1", { method: "PATCH" })).status).toBe(401)
-    const res = await app.request("/api/v1/issues/API-1", { method: "PATCH", headers: { "x-test-actor": "1" }, body: "{}" })
+    const res = await app.request("/api/v1/issues/API-1", {
+      method: "PATCH",
+      headers: { "x-test-actor": "1" },
+      body: "{}",
+    })
     expect(res.status).toBe(501)
     expect(await res.json()).toMatchObject({ error: { code: "not_implemented" } })
   })

@@ -65,8 +65,7 @@ export async function createAgentKey(db: Db, actor: Actor, body: ParsedBody<"cre
       if (project.archivedAt) throw new ApiError("conflict", `project ${project.key} is archived`)
     }
 
-    // Board compares profile names case-insensitively: two live keys of one
-    // owner with the same name would be the same agent on board.
+    // Two live keys with the same owner and name would share the same public actor ID.
     const [clash] = await tx
       .select({ id: agentKeys.id })
       .from(agentKeys)

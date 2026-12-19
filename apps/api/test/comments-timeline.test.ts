@@ -1,8 +1,7 @@
 import type { BordEventData, Issue } from "@bord/contracts"
-import { eventLog, type UserRow } from "@bord/db"
+import { activity, eventLog, messages, type UserRow } from "@bord/db"
 import { and, eq } from "drizzle-orm"
 import { afterAll, beforeAll, describe, expect, it } from "vitest"
-import type { Actor } from "../src/auth/types.ts"
 import { startApi, type TestApi } from "./harness.ts"
 
 let api: TestApi
@@ -30,7 +29,7 @@ afterAll(async () => {
 describe("comments", () => {
   let issue: Issue
 
-  it("replies in the thread as the caller, resolving @mentions of our people", async () => {
+  it("stores a native message as the caller, resolving @mentions of our people", async () => {
     issue = await api.as(alice).issues.create({ project: "CMT", title: "Discuss" })
     const comment = await api.as(alice).comments.create(issue.key, {
       body: "@bob can you look? cc @ronin, not `@alice`, not me@example.com, not @nobody or @ronin/claude",
@@ -40,8 +39,18 @@ describe("comments", () => {
       authorDisplay: "alice",
       editedAt: null,
     })
-    // Board stored the ones it knew as mentions; we render them back as @handles.
     expect(comment.body).toContain("@bob can you look? cc @ronin")
+
+    const [stored] = await api.db.select().from(messages).where(eq(messages.id, comment.id))
+    expect(stored).toMatchObject({
+      projectId: issue.projectId,
+      issueId: issue.id,
+      taskId: null,
+      authorDisplay: "alice",
+      deleted: false,
+    })
+    expect(stored!.body).toContain("@bob can you look?")
+    expect(stored!.author).toMatchObject({ kind: "user", username: "alice" })
 
     const [event] = await api.db
       .select()
@@ -50,10 +59,8 @@ describe("comments", () => {
     expect(event).toMatchObject({ actorUserId: alice.id, messageId: comment.id, projectId: issue.projectId })
     expect(new Set((event!.data as BordEventData).mentions)).toEqual(new Set([bob.id, ronin.id]))
 
-    const res = await api.request(`/api/board/messages/${comment.id}`, { headers: { "x-bord-user": ronin.id } })
-    const thread = (await res.json()) as { message: { id: string }; replies: { id: string; author: unknown }[] }
-    expect(thread.message.id).toBe(issue.boardThreadId)
-    expect(thread.replies.find((r) => r.id === comment.id)?.author).toMatchObject({ kind: "person", handle: "alice" })
+    const history = await api.db.select().from(activity).where(eq(activity.issueId, issue.id))
+    expect(history.some((row) => row.entry.kind === "message" && row.entry.message.id === comment.id)).toBe(true)
   })
 
   it("agents comment as 'claude via ronin'", async () => {
@@ -62,7 +69,7 @@ describe("comments", () => {
     expect(comment.authorDisplay).toBe("claude via ronin")
   })
 
-  it("lists comments oldest first, without our event messages, paged", async () => {
+  it("lists comments oldest first, without our history edits, paged", async () => {
     await api.as(bob).issues.update(issue.key, { state: "todo" })
     for (let i = 0; i < 3; i++) await api.as(bob).comments.create(issue.key, { body: `note ${i}` })
 
@@ -89,24 +96,20 @@ describe("comments", () => {
 })
 
 describe("timeline", () => {
-  it("merges the thread (created, edits with diffs, comments) with the issue's task events, in order", async () => {
+  it("merges comments, edits with diffs and native task events, in order", async () => {
     const issue = await api.as(alice).issues.create({ project: "CMT", title: "Timeline" })
     await api.as(alice).comments.create(issue.key, { body: "first" })
     await api.as(bob).issues.update(issue.key, { state: "in_progress", assigneeUserId: alice.id })
 
-    const agent: Actor = { kind: "agent", agentKeyId: "k", agentName: "claude", owner: ronin, projectScope: null }
-    const gateway = api.board.gateway.as(agent)
-    const { task } = await gateway.tasks.create({
-      channel: "projects/cmt",
-      text: "Write the fix\n\nDetails here",
-      labels: { "bord.issue": issue.id },
-    })
-    const { claim } = await gateway.tasks.claim(task.id, {})
-    await gateway.tasks.complete(task.id, { epoch: claim.epoch, token: claim.token, result: "commit abc123" })
+    const agent = api.asAgent(claudeKey)
+    const { task } = await agent.tasks.create(issue.key, { text: "Write the fix\n\nDetails here" })
+    const claim = await agent.tasks.claim(task.id)
+    await agent.tasks.complete(task.id, { epoch: claim.epoch, token: claim.token, result: "commit abc123" })
     await api.as(alice).comments.create(issue.key, { body: "thanks @claude" })
     // Another issue's task never shows up here.
     const other = await api.as(alice).issues.create({ project: "CMT", title: "Other" })
-    await gateway.tasks.create({ channel: "projects/cmt", text: "unrelated", labels: { "bord.issue": other.id } })
+    const unrelated = await agent.tasks.create(other.key, { text: "unrelated" })
+    expect((await api.as(ronin).timeline.get(other.key)).items.map((e) => e.kind)).toEqual(["issue_created", "task_event"])
 
     const timeline = await api.as(ronin).timeline.get(issue.key)
     const summary = timeline.items.map((e) =>
@@ -119,9 +122,10 @@ describe("timeline", () => {
       "task:ready",
       "task:claimed",
       "task:completed",
+      "issue_updated", // derived: all its tasks are completed
       "comment:thanks @claude",
     ])
-    const [created, , updated, taskCreated, , completed] = timeline.items
+    const [created, , updated, taskCreated, , completed, derived] = timeline.items
     expect(created).toMatchObject({ id: issue.boardThreadId, actor: { kind: "user", username: "alice" } })
     expect(updated).toMatchObject({
       kind: "issue_updated",
@@ -137,12 +141,20 @@ describe("timeline", () => {
       actor: { kind: "agent", displayName: "claude via ronin" },
       text: 'completed task "Write the fix": commit abc123',
     })
+    expect(derived).toMatchObject({
+      kind: "issue_updated",
+      actor: { kind: "system", name: "bord" },
+      changes: [{ field: "state", from: "in_progress", to: "in_review" }],
+      note: "all its tasks are completed",
+    })
     expect(new Set(timeline.items.map((e) => e.id)).size).toBe(timeline.items.length)
 
     const p1 = await api.as(ronin).timeline.get(issue.key, { limit: 4 })
     const p2 = await api.as(ronin).timeline.get(issue.key, { limit: 4, cursor: p1.nextCursor! })
     expect([...p1.items, ...p2.items]).toEqual(timeline.items)
     expect(p2.nextCursor).toBeNull()
+    // The unrelated task belongs to the other issue only.
+    expect((await api.as(ronin).timeline.get(issue.key)).items.some((e) => e.kind === "task_event" && e.taskId === unrelated.task.id)).toBe(false)
   })
 
   it("shows archive and restore as issue_updated on archivedAt", async () => {

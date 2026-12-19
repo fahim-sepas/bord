@@ -43,6 +43,20 @@
       "when": 1796548497088,
       "tag": "0005_issue_rank",
       "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "7",
+      "when": 1797681906783,
+      "tag": "0006_native_collaboration",
+      "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "7",
+      "when": 1797682578802,
+      "tag": "0007_retry_safe_creates",
+      "breakpoints": true
     }
   ]
 }

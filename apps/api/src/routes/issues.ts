@@ -5,8 +5,8 @@ export const issueHandlers = {
   async listIssues({ deps, actor, query }) {
     return listIssues(deps, actor, query)
   },
-  async createIssue({ deps, actor, body }) {
-    return createIssue(deps, actor, body)
+  async createIssue({ deps, actor, c, body }) {
+    return createIssue(deps, actor, body, c.req.header("Idempotency-Key"))
   },
   async getIssue({ deps, actor, params }) {
     return getIssue(deps, actor, params.issue)

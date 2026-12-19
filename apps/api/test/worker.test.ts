@@ -1,9 +1,9 @@
 import { createServer, type IncomingMessage, type Server } from "node:http"
 import type { AddressInfo } from "node:net"
-import { eventLog, inboxItems, issues, projects, users, webhookDeliveries, workerCursors } from "@bord/db"
-import { and, eq, gt, inArray } from "drizzle-orm"
+import { eventLog, inboxItems, projects, tasks, users, webhookDeliveries, workerCursors } from "@bord/db"
+import { and, asc, eq, gt, inArray, sql } from "drizzle-orm"
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest"
-import { sweepLapsedLeases } from "../../worker/src/reconcile.ts"
+import { writeCursor } from "../../worker/src/cursors.ts"
 import { SIGNATURE_HEADER, verifySignature } from "../../worker/src/webhooks.ts"
 import { createWorker, type Worker } from "../../worker/src/worker.ts"
 import { recordEvent } from "../src/services/derived-state.ts"
@@ -24,25 +24,27 @@ beforeAll(async () => {
   claudeKey = await api.agentKey(ronin, "claude")
   await api.as(ronin).projects.create({ key: "WRK", name: "Worker" })
   await api.db.delete(workerCursors)
-  worker = createWorker({ db: api.db, team: api.board.team }, { boardSettleMs: 0, webhooks: { backoffMs: [0, 0], allowPrivateUrls: true } })
+  worker = createWorker({ db: api.db }, { webhooks: { backoffMs: [0, 0], allowPrivateUrls: true } })
   await worker.start()
 })
 
 afterAll(async () => {
   // The test database is shared by every file: leave no issues (or their inbox items) behind.
-  await api?.db.delete(projects).where(inArray(projects.key, ["WRK", "WRKA"]))
+  await api?.db.delete(projects).where(inArray(projects.key, ["WRK", "WRKA", "WRKN"]))
   await api?.db.delete(users).where(inArray(users.username, ["wrkdeact"]))
   await api?.stop()
 })
 
 const agent = () => api.asAgent(claudeKey)
 
+const webhookOptions = { backoffMs: [0, 0], allowPrivateUrls: true }
+
 async function inbox(userId: string, issueId: string) {
   const rows = await api.db
     .select()
     .from(inboxItems)
     .where(and(eq(inboxItems.userId, userId), eq(inboxItems.issueId, issueId)))
-    .orderBy(inboxItems.createdAt)
+    .orderBy(asc(inboxItems.createdAt), asc(inboxItems.sourceEventId), asc(inboxItems.id))
   return rows.map((r) => ({ kind: r.kind, summary: r.summary }))
 }
 
@@ -72,6 +74,16 @@ describe("inbox fan-out", () => {
     expect(changed.map((e) => e.userId).sort()).toEqual([alice.id, bob.id].sort())
   })
 
+  it("notifies the originally assigned person even if reassigned before processing", async () => {
+    const issue = await api
+      .as(ronin)
+      .issues.create({ project: "WRK", title: "Reassign race", assigneeUserId: alice.id })
+    await api.as(ronin).issues.update(issue.key, { assigneeUserId: bob.id })
+    await worker.processEvents()
+    expect(await inbox(alice.id, issue.id)).toEqual([{ kind: "assigned", summary: "ronin assigned you" }])
+    expect(await inbox(bob.id, issue.id)).toEqual([{ kind: "assigned", summary: "ronin assigned you" }])
+  })
+
   it("mentioned and commented from comment.created", async () => {
     const issue = await api.as(bob).issues.create({ project: "WRK", title: "Talk", assigneeUserId: alice.id })
     await worker.processEvents()
@@ -90,7 +102,9 @@ describe("inbox fan-out", () => {
   })
 
   it("derived state changes and needs input reach the assignee and creator", async () => {
-    const issue = await api.as(bob).issues.create({ project: "WRK", title: "Agent work", state: "todo", assigneeUserId: alice.id })
+    const issue = await api
+      .as(bob)
+      .issues.create({ project: "WRK", title: "Agent work", state: "todo", assigneeUserId: alice.id })
     await worker.processEvents()
     const { task, claim } = await agent().tasks.create(issue.id, { text: "do it", claim: true })
     await agent().tasks.block(task.id, { question: "Which region?", epoch: claim!.epoch, token: claim!.token })
@@ -109,7 +123,7 @@ describe("inbox fan-out", () => {
     await api.as(alice).tasks.complete(task.id, { epoch: again.epoch, token: again.token, result: "deployed" })
     await worker.processEvents()
     const kinds = (await inbox(bob.id, issue.id)).map((i) => i.kind)
-    expect(kinds).toEqual(["state_changed", "state_changed"])
+    expect(kinds).toEqual(["state_changed", "commented", "state_changed"])
     // alice completed it herself: no task_completed for her; the state change still comes.
     expect((await inbox(alice.id, issue.id)).map((i) => i.kind)).toEqual([
       "assigned",
@@ -123,10 +137,14 @@ describe("inbox fan-out", () => {
     const issue = await api.as(bob).issues.create({ project: "WRK", title: "Unassigned" })
     const { task, claim } = await agent().tasks.create(issue.id, { text: "q", claim: true })
     await agent().tasks.block(task.id, { question: "Ok?", epoch: claim!.epoch, token: claim!.token })
-    const other = (await agent().tasks.create(issue.id, { text: "r", claim: true }))
+    const other = await agent().tasks.create(issue.id, { text: "r", claim: true })
     await agent().tasks.fail(other.task.id, { epoch: other.claim!.epoch, token: other.claim!.token, reason: "nope" })
     await worker.processEvents()
     expect((await inbox(bob.id, issue.id)).map((i) => i.kind)).toEqual(["state_changed", "needs_input", "task_failed"])
+    const feed = await api.as(bob).inbox.list()
+    expect(feed.items.filter(item => item.issueId === issue.id).map(item => item.kind)).toEqual([
+      "task_failed", "needs_input", "state_changed",
+    ])
   })
 
   it("answering the question marks its needs_input item read", async () => {
@@ -135,9 +153,14 @@ describe("inbox fan-out", () => {
     await agent().tasks.block(task.id, { question: "Which one?", epoch: claim!.epoch, token: claim!.token })
     await worker.processEvents()
     const unread = async () =>
-      (await api.db.select().from(inboxItems).where(and(eq(inboxItems.issueId, issue.id), eq(inboxItems.kind, "needs_input"))))
-        .filter((r) => r.readAt === null)
+      (
+        await api.db
+          .select()
+          .from(inboxItems)
+          .where(and(eq(inboxItems.issueId, issue.id), eq(inboxItems.kind, "needs_input")))
+      ).filter((r) => r.readAt === null)
     expect(await unread()).toHaveLength(1)
+    expect(await unread()).toMatchObject([{ taskId: task.id, requestKind: "question" }])
     await api.as(bob).tasks.unblock(task.id, { answer: "The first one" })
     await worker.processEvents()
     expect(await unread()).toHaveLength(0)
@@ -164,6 +187,64 @@ describe("inbox fan-out", () => {
       kind: "needs_input",
       summary: "claude via ronin created a task awaiting approval",
     })
+    const [item] = await api.db
+      .select()
+      .from(inboxItems)
+      .where(and(eq(inboxItems.issueId, issue.id), eq(inboxItems.kind, "needs_input")))
+    expect(item).toMatchObject({ taskId: created.task.id, requestKind: "approval" })
+  })
+
+  it("resolves only the corresponding approval or question notice", async () => {
+    await api.as(ronin).projects.create({
+      key: "WRKN",
+      name: "Worker notifications",
+      requireAgentTaskApproval: true,
+    })
+    const issue = await api.as(bob).issues.create({
+      project: "WRKN",
+      title: "Two approvals and a question",
+      assigneeUserId: alice.id,
+    })
+    await worker.processEvents()
+
+    const approvalA = (await agent().tasks.create(issue.id, { text: "approval A" })).task
+    const approvalB = (await agent().tasks.create(issue.id, { text: "approval B" })).task
+    const question = await api.as(ronin).tasks.create(issue.id, { text: "question", claim: true })
+    await api.as(ronin).tasks.block(question.task.id, {
+      question: "Which one?",
+      epoch: question.claim!.epoch,
+      token: question.claim!.token,
+    })
+    await worker.processEvents()
+
+    const rows = async () =>
+      api.db
+        .select()
+        .from(inboxItems)
+        .where(and(eq(inboxItems.issueId, issue.id), eq(inboxItems.kind, "needs_input")))
+    const byTask = async () => new Map((await rows()).map((r) => [r.taskId, r]))
+    let items = await byTask()
+    expect(items.size).toBe(3)
+    expect(items.get(approvalA.id)).toMatchObject({ requestKind: "approval", readAt: null })
+    expect(items.get(approvalB.id)).toMatchObject({ requestKind: "approval", readAt: null })
+    expect(items.get(question.task.id)).toMatchObject({ requestKind: "question", readAt: null })
+
+    const second = await api.as(ronin).tasks.create(issue.id, { text: "second question" })
+    await api.as(ronin).tasks.block(second.task.id, { question: "And the second?" })
+    await api.as(bob).tasks.unblock(question.task.id, { answer: "The first one" })
+    await worker.processEvents()
+    items = await byTask()
+    expect(items.get(question.task.id)!.readAt).not.toBeNull()
+    expect(items.get(second.task.id)).toMatchObject({ requestKind: "question", readAt: null })
+    expect(items.get(approvalA.id)!.readAt).toBeNull()
+    expect(items.get(approvalB.id)!.readAt).toBeNull()
+
+    await api.as(bob).tasks.approve(approvalA.id)
+    await worker.processEvents()
+    items = await byTask()
+    expect(items.get(approvalA.id)!.readAt).not.toBeNull()
+    expect(items.get(approvalB.id)!.readAt).toBeNull()
+    expect(items.get(question.task.id)!.readAt).not.toBeNull()
   })
 
   it("skips inbox items for deactivated users", async () => {
@@ -188,6 +269,41 @@ describe("inbox fan-out", () => {
     })
     await worker.processEvents()
     expect(await inbox(deact.id, issue.id)).toHaveLength(1)
+  })
+})
+
+describe("concurrent workers", () => {
+  it("locks consumer cursors, emits one item per recipient, and keeps cursors monotonic", async () => {
+    for (let pass = 0; pass < 50; pass++) {
+      if ((await worker.processEvents()) === 0) break
+    }
+    const first = createWorker({ db: api.db }, { webhooks: webhookOptions, batchSize: 1 })
+    const second = createWorker({ db: api.db }, { webhooks: webhookOptions, batchSize: 1 })
+
+    const issue = await api.as(ronin).issues.create({ project: "WRK", title: "Parallel", assigneeUserId: alice.id })
+    for (let i = 0; i < 4; i++) await api.as(bob).comments.create(issue.key, { body: `race ${i}` })
+
+    const [before] = await api.db.select().from(workerCursors).where(eq(workerCursors.name, "inbox"))
+    await Promise.all(Array.from({ length: 12 }, (_, i) => (i % 2 === 0 ? first : second).processEvents()))
+    // Drain any events the workers themselves appended (inbox.changed).
+    for (let pass = 0; pass < 50; pass++) {
+      if ((await worker.processEvents()) === 0) break
+    }
+
+    const rows = await api.db
+      .select()
+      .from(inboxItems)
+      .where(and(eq(inboxItems.issueId, issue.id), eq(inboxItems.userId, alice.id)))
+    expect(rows.map((r) => r.kind).sort()).toEqual(["assigned", "commented", "commented", "commented", "commented"])
+    expect(new Set(rows.map((r) => r.sourceEventId)).size).toBe(rows.length)
+    expect(rows.every((r) => r.sourceEventId !== null)).toBe(true)
+
+    const [after] = await api.db.select().from(workerCursors).where(eq(workerCursors.name, "inbox"))
+    expect(Number(after!.position)).toBeGreaterThanOrEqual(Number(before?.position ?? 0))
+    // An older position cannot move the cursor backward.
+    await writeCursor(api.db, "inbox", "0")
+    const [unchanged] = await api.db.select().from(workerCursors).where(eq(workerCursors.name, "inbox"))
+    expect(unchanged!.position).toBe(after!.position)
   })
 })
 
@@ -283,56 +399,24 @@ describe("webhook delivery", () => {
   })
 })
 
-describe("board watcher", () => {
-  it("derives state for task changes made on board directly, and skips the api's own", async () => {
-    const issue = await api.as(alice).issues.create({ project: "WRK", title: "Raw board", state: "todo" })
-    const { task } = await api.as(alice).tasks.create(issue.id, { text: "claimed via vb" })
-    await worker.watchBoard()
-
-    const res = await api.request(`/api/board/tasks/${task.id}/claim`, {
-      method: "POST",
-      headers: { "x-bord-user": bob.id, "content-type": "application/json" },
-      body: "{}",
-    })
-    expect(res.status).toBe(200)
-    const [before] = await api.db.select().from(issues).where(eq(issues.id, issue.id))
-    expect(before!.state).toBe("todo")
-
-    expect(await worker.watchBoard()).toBe(1)
-    const [after] = await api.db.select().from(issues).where(eq(issues.id, issue.id))
-    expect(after!.state).toBe("in_progress")
-    const changed = await api.db
-      .select()
-      .from(eventLog)
-      .where(and(eq(eventLog.type, "task.changed"), eq(eventLog.messageId, task.id)))
-      .orderBy(eventLog.id)
-    expect(changed.map((e) => [(e.data as { boardEvent: string }).boardEvent, e.actorUserId])).toEqual([
-      ["task.created", alice.id],
-      ["task.claimed", bob.id],
-    ])
-
-    // The api's own operations are already recorded: nothing to do.
-    const other = await api.as(alice).tasks.create(issue.id, { text: "via api", claim: true })
-    await api.as(alice).tasks.complete(other.task.id, { epoch: other.claim!.epoch, token: other.claim!.token, result: "ok" })
-    expect(await worker.watchBoard()).toBe(0)
-    expect(await worker.watchBoard()).toBe(0)
-  })
-})
-
-describe("timer reconcile", () => {
-  it("reports each lapsed lease once", async () => {
+describe("lease expiry", () => {
+  it("expires each lapsed lease once through expireLeases", async () => {
     const issue = await api.as(alice).issues.create({ project: "WRK", title: "Lapsing" })
     const { task } = await api.as(alice).tasks.create(issue.id, { text: "slow", claim: true, lease: 60 })
-    const later = Date.now() + 2 * 3_600_000
-    expect(await sweepLapsedLeases({ db: api.db, team: api.board.team })).toBe(0)
-    expect(await sweepLapsedLeases({ db: api.db, team: api.board.team }, later)).toBeGreaterThanOrEqual(1)
-    expect(await sweepLapsedLeases({ db: api.db, team: api.board.team }, later)).toBe(0)
-    const [lapsed] = await api.db
+    expect(await worker.reconcile()).toBe(0)
+    await api.db
+      .update(tasks)
+      .set({ claimUntil: sql`now() - interval '1 second'` })
+      .where(eq(tasks.id, task.id))
+    expect(await worker.reconcile()).toBeGreaterThanOrEqual(1)
+    expect(await worker.reconcile()).toBe(0)
+    const [row] = await api.db.select().from(tasks).where(eq(tasks.id, task.id))
+    expect(row).toMatchObject({ state: "ready", claimActor: null, claimUntil: null, tokenHash: null })
+    const lapsed = await api.db
       .select()
       .from(eventLog)
       .where(and(eq(eventLog.messageId, task.id), eq(eventLog.type, "task.changed")))
-      .orderBy(eventLog.id)
-      .offset(1)
-    expect(lapsed!.data).toMatchObject({ taskState: "ready", boardEvent: "lease.lapsed" })
+      .orderBy(asc(eventLog.id))
+    expect(lapsed.at(-1)!.data).toMatchObject({ taskState: "ready", boardEvent: "lease.lapsed" })
   })
 })

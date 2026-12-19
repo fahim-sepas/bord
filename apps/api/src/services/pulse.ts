@@ -13,14 +13,12 @@ import {
   type Task,
 } from "@bord/contracts"
 import { type Db, issues, projects } from "@bord/db"
-import type { MessageView } from "@vercel/board"
 import { and, eq, inArray, isNull } from "drizzle-orm"
 import type { Actor } from "../auth/types.ts"
-import type { BoardService } from "../board/index.ts"
 import { findProject } from "./projects.ts"
-import { listChannelTaskMessages, taskIssueId, toTasks } from "./tasks.ts"
+import { listTasksForIssues } from "./tasks.ts"
 
-type Deps = { db: Db; board: BoardService }
+type Deps = { db: Db }
 
 const KIND_ORDER: Record<PulseAttentionKind, number> = {
   question: 0,
@@ -38,7 +36,7 @@ const PRIORITY_ORDER: Record<Priority, number> = {
 }
 
 /** Transitive count of open downstream tasks waiting on each task via `needs`. */
-export function computeDownstreamCounts(tasks: Task[]): Map<string, number> {
+export function computeDownstreamCounts(tasks: Task[], origins = tasks): Map<string, number> {
   const dependents = new Map<string, string[]>()
   const openIds = new Set<string>()
   for (const task of tasks) {
@@ -52,7 +50,7 @@ export function computeDownstreamCounts(tasks: Task[]): Map<string, number> {
   }
 
   const counts = new Map<string, number>()
-  for (const task of tasks) {
+  for (const task of origins) {
     const visited = new Set<string>()
     const stack = [...(dependents.get(task.id) ?? [])]
     while (stack.length > 0) {
@@ -72,11 +70,7 @@ function actorKey(actor: ActorRef): string {
   return "system"
 }
 
-export async function getPulse(
-  deps: Deps,
-  actor: Actor,
-  query: ParsedQuery<"getPulse">
-): Promise<Pulse> {
+export async function getPulse(deps: Deps, actor: Actor, query: ParsedQuery<"getPulse">): Promise<Pulse> {
   const now = new Date()
   let liveProjects = query.project
     ? [await findProject(deps.db, actor, query.project)]
@@ -109,27 +103,21 @@ export async function getPulse(
 
   const projectIds = liveProjects.map((p) => p.id)
   const projectById = new Map(liveProjects.map((p) => [p.id, p]))
-  const client = deps.board.gateway.as(actor)
-
-  const [issueRows, channelMessageLists] = await Promise.all([
-    deps.db
-      .select()
-      .from(issues)
-      .where(and(inArray(issues.projectId, projectIds), isNull(issues.archivedAt))),
-    Promise.all(
-      liveProjects.map(async (project) => {
-        try {
-          return await listChannelTaskMessages((q) => client.tasks.list(q), {
-            channel: project.boardChannel,
-            label: [],
-          })
-        } catch (error) {
-          console.error(`getPulse: couldn't read tasks in ${project.boardChannel}`, error)
-          return [] as MessageView[]
-        }
-      })
-    ),
-  ])
+  const issueRows = await deps.db
+    .select({
+      id: issues.id,
+      projectId: issues.projectId,
+      number: issues.number,
+      title: issues.title,
+      state: issues.state,
+      priority: issues.priority,
+      assigneeUserId: issues.assigneeUserId,
+      labels: issues.labels,
+      dueDate: issues.dueDate,
+      updatedAt: issues.updatedAt,
+    })
+    .from(issues)
+    .where(and(inArray(issues.projectId, projectIds), isNull(issues.archivedAt)))
 
   const issueMap = new Map<string, PulseIssueSummary>()
   for (const row of issueRows) {
@@ -150,15 +138,11 @@ export async function getPulse(
     })
   }
 
-  const liveMessages = channelMessageLists
-    .flat()
-    .filter((message) => {
-      const id = taskIssueId(message)
-      return id !== null && issueMap.has(id)
-    })
-
-  const tasks = await toTasks(deps.db, liveMessages)
-  const downstream = computeDownstreamCounts(tasks)
+  const tasks = await listTasksForIssues(deps.db, [...issueMap.keys()])
+  const downstream = computeDownstreamCounts(
+    tasks,
+    tasks.filter((t) => t.state === "blocked" || t.state === "failed" || t.state === "ready")
+  )
 
   const tasksByIssue = new Map<string, Task[]>()
   for (const task of tasks) {

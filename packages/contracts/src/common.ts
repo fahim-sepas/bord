@@ -13,8 +13,7 @@ export const DateOnly = z.iso.date()
 export type DateOnly = z.infer<typeof DateOnly>
 
 /**
- * A board message ID: an opaque string from `@vercel/board` (a decimal
- * position on our Postgres board). Never parse it or compare its order.
+ * Opaque task and message IDs retain their original public string format.
  */
 export const BoardMessageId = z.string().min(1).max(128)
 export type BoardMessageId = z.infer<typeof BoardMessageId>
@@ -69,7 +68,6 @@ export const ErrorCode = z.enum([
   "not_found",
   "conflict",
   "not_implemented",
-  "board_error",
   "internal",
 ])
 export type ErrorCode = z.infer<typeof ErrorCode>
@@ -78,7 +76,7 @@ export const ApiErrorBody = z.object({
   error: z.object({
     code: ErrorCode,
     message: z.string(),
-    /** e.g. zod issues for `bad_request`, board's own code for `board_error`. */
+    /** e.g. zod issues for `bad_request`. */
     details: z.unknown().optional(),
   }),
 })

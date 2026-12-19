@@ -1,90 +1,135 @@
-import { boardActorId, type Comment, type ParsedQuery, TASK_ISSUE_LABEL, type TaskWait } from "@bord/contracts"
-import { type Db, issues } from "@bord/db"
-import type { MessageView } from "@vercel/board"
-import { eq } from "drizzle-orm"
+import { boardActorId, type ParsedQuery, type TaskState, type TaskWait } from "@bord/contracts"
+import { type Db, activity, issues, messages, tasks } from "@bord/db"
+import { and, eq, gt, isNull, sql } from "drizzle-orm"
 import type { Actor } from "../auth/types.ts"
 import { actorUser } from "../auth/types.ts"
-import type { BoardService } from "../board/index.ts"
-import { resolveBoardActors } from "./actors.ts"
-import { actorIdsOf, isComment, toComment } from "./comments.ts"
+import { notFound } from "../http/errors.ts"
+import { commentsFromRows } from "./comments.ts"
+import { eventHub } from "./events.ts"
 import { getTask } from "./tasks.ts"
 
-/** Board holds a long-poll up to 300s; we hold each read shorter and loop to the deadline. */
-const POLL_S = 30
-const REPLIES = 10
-const COMMENTS = 20
+/** Notifications can be lost. Keep a bounded fallback even when LISTEN is unavailable. */
+const POLL_MS = 5_000
 
-/**
- * Holds until the task's state isn't `while` any more (default: its state
- * now), someone other than the caller writes in its thread or on its issue,
- * or the timeout. Board's feed for the issue (`bord.issue`: its thread and
- * its tasks' threads) is the wake-up. The feed's cursor is taken before the
- * state is read, so a change in between still wakes it. A claim whose lease
- * runs out writes nothing to the feed, so a claimed task is read again when
- * its lease is due.
- */
 export async function waitTask(
-  deps: { db: Db; board: BoardService },
+  deps: { db: Db },
   actor: Actor,
   ref: string,
   query: ParsedQuery<"waitTask">,
   signal?: AbortSignal
 ): Promise<TaskWait> {
-  const gateway = deps.board.gateway.as(actor)
-  let task = await getTask(deps, actor, ref) // 404s before anything else
-  const [issue] = await deps.db
-    .select({ root: issues.boardThreadId })
-    .from(issues)
-    .where(eq(issues.id, task.issueId))
-  const filter = { label: [`${TASK_ISSUE_LABEL}=${task.issueId}`] }
-  let { cursor } = await gateway.events({ ...filter, last: 1 }, signal)
-  task = await getTask(deps, actor, ref)
-  const from = query.while ?? task.state
-  const me = boardActorId(actorUser(actor).id, actor.kind === "agent" ? actor.agentName : null)
+  const { db } = deps
   const deadline = Date.now() + query.timeout * 1000
-
-  // Someone else's words in the task's thread or the issue's: an answer, maybe.
-  const fromSomeoneElse = (message: MessageView | null | undefined) =>
-    !!message &&
-    (message.re === task.id || (issue?.root != null && message.re === issue.root)) &&
-    isComment(message) &&
-    message.by.actor !== me &&
-    !message.by.actor.startsWith("board:")
-  const comments: MessageView[] = []
-  let replied = false
-
-  while (task.state === from && !replied && !signal?.aborted) {
-    const left = Math.ceil((deadline - Date.now()) / 1000)
-    if (left <= 0) break
-    let poll = Math.min(left, POLL_S)
-    if (task.claim) poll = Math.max(1, Math.min(poll, Math.ceil((Date.parse(task.claim.until) - Date.now()) / 1000) + 1))
-    let read
-    try {
-      read = await gateway.events({ ...filter, after: cursor, wait: poll }, signal)
-    } catch (error) {
-      if (signal?.aborted) break
-      throw error
+  const me = boardActorId(actorUser(actor).id, actor.kind === "agent" ? actor.agentName : null)
+  const scope = actor.kind === "agent" ? actor.projectScope : null
+  const visible = and(eq(tasks.id, ref), scope ? eq(issues.projectId, scope) : undefined)
+  const state = sql<TaskState>`case when ${tasks.state}='claimed' and ${tasks.claimUntil}<=statement_timestamp()
+    then 'ready' else ${tasks.state} end`
+  const waiter = createWaiter(db, signal)
+  try {
+    // The state and baseline must come from the same snapshot. A reply or
+    // transition during setup will then be visible on the very first recheck.
+    const [initial] = await db
+      .select({
+        issueId: tasks.issueId,
+        state,
+        position: sql<number>`(select coalesce(max(position),0) from bord.activity)`.mapWith(Number),
+      })
+      .from(tasks)
+      .innerJoin(issues, eq(issues.id, tasks.issueId))
+      .where(visible)
+    if (!initial) throw notFound(`task ${ref}`)
+    const from = query.while ?? initial.state
+    const incoming = and(
+      eq(activity.issueId, initial.issueId),
+      gt(activity.position, initial.position),
+      sql`${activity.entry}->>'kind' = 'message'`,
+      sql`${activity.entry} #>> '{message,author,kind}' in ('user','agent')`,
+      sql`${activity.entry} #>> '{message,author,boardActorId}' <> ${me}`
+    )
+    let replied = false
+    while (initial.state === from && !signal?.aborted) {
+      const [check] = await db
+        .select({
+          state,
+          remaining: sql<number | null>`extract(epoch from (${tasks.claimUntil} - statement_timestamp())) * 1000`,
+          replied: sql<boolean>`exists(select 1 from ${activity} where ${incoming}
+          and (${activity.taskId} is null or ${activity.taskId}=${ref}))`,
+        })
+        .from(tasks)
+        .innerJoin(issues, eq(issues.id, tasks.issueId))
+        .where(visible)
+      if (!check) throw notFound(`task ${ref}`)
+      replied = check.replied
+      const left = deadline - Date.now()
+      if (check.state !== from || replied || left <= 0) break
+      const lease = check.remaining === null ? POLL_MS : Math.max(1, Math.ceil(Number(check.remaining)))
+      await waiter.wait(Math.min(left, POLL_MS, lease))
     }
-    cursor = read.cursor
-    for (const event of read.events) {
-      if (event.type !== "message.posted" || !fromSomeoneElse(event.message)) continue
-      replied = true
-      if (event.message!.re !== task.id) comments.push(event.message!)
+
+    const task = await getTask(deps, actor, ref)
+    const changed = task.state !== from
+    if (signal?.aborted) return { task, changed, reason: "timeout", replies: [], comments: [] }
+    const replyRows = await db
+      .select()
+      .from(messages)
+      .where(and(eq(messages.taskId, ref), eq(messages.deleted, false)))
+      .orderBy(sql`${messages.id}::numeric desc`)
+      .limit(10)
+    const commentRows = await db
+      .select({ message: messages })
+      .from(activity)
+      .innerJoin(messages, sql`${messages.id}=${activity.entry} #>> '{message,id}'`)
+      .where(and(incoming, isNull(activity.taskId), eq(messages.issueId, initial.issueId), eq(messages.deleted, false)))
+      .orderBy(sql`${activity.position} desc`)
+      .limit(20)
+    const comments = await commentsFromRows(
+      db,
+      commentRows.reverse().map((r) => r.message)
+    )
+    return {
+      task,
+      changed,
+      reason: changed ? "state" : replied || comments.length ? "reply" : "timeout",
+      replies: await commentsFromRows(db, replyRows.reverse()),
+      comments,
     }
-    task = await getTask(deps, actor, ref)
+  } finally {
+    waiter.close()
   }
-  if (signal?.aborted) return { task, changed: task.state !== from, reason: "timeout", replies: [], comments: [] }
+}
 
-  const thread = await gateway.thread(task.id, { limit: REPLIES })
-  const replies = thread.replies.filter(isComment)
-  const actors = await resolveBoardActors(deps.db, actorIdsOf([...replies, ...comments]))
-  const render = (messages: MessageView[]): Comment[] => messages.map((m) => toComment(m, actors))
-  const changed = task.state !== from
+function createWaiter(db: Db, signal?: AbortSignal) {
+  let pending = false
+  let active: (() => void) | null = null
+  const notify = () => {
+    pending = true
+    active?.()
+  }
+  const unsubscribe = eventHub(db).subscribe(notify)
+  signal?.addEventListener("abort", notify, { once: true })
   return {
-    task,
-    changed,
-    reason: changed ? "state" : replied ? "reply" : "timeout",
-    replies: render(replies),
-    comments: render(comments.slice(-COMMENTS)),
+    async wait(ms: number) {
+      if (pending) {
+        pending = false
+        return
+      }
+      if (signal?.aborted) return
+      await new Promise<void>((resolve) => {
+        const timer = setTimeout(done, Math.max(0, ms))
+        function done() {
+          clearTimeout(timer)
+          pending = false
+          active = null
+          resolve()
+        }
+        active = done
+      })
+    },
+    close() {
+      unsubscribe()
+      signal?.removeEventListener("abort", notify)
+      active = null
+    },
   }
 }

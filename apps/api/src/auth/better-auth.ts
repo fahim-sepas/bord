@@ -20,7 +20,7 @@ export const AUTH_BASE_PATH = "/api/auth"
  * better-auth, configured for bord. People sign in with **username + password**
  * (the username plugin over email-and-password). Its `user` model is our
  * `bord.users` table, so a person is the same row everywhere (issues, agent
- * keys, board identity).
+ * keys, actor identity).
  *
  * LDAP later: add a plugin with a `/sign-in/ldap` endpoint that binds against
  * the directory, upserts the `users` row (role from LDAP groups) plus an
@@ -58,7 +58,7 @@ export function createBetterAuth(config: Config, db: Db) {
       revokeSessionsOnPasswordReset: true,
     },
     // Profile edits go through our own API (none yet); better-auth's would let
-    // people rename themselves (their board handle) or set any avatar URL.
+    // people rename themselves (their public handle) or set any avatar URL.
     disabledPaths: ["/update-user"],
     session: {
       expiresIn: 60 * 60 * 24 * 30, // 30 days
@@ -74,7 +74,7 @@ export function createBetterAuth(config: Config, db: Db) {
     },
     plugins: [
       username({
-        // One name: `users.username` is what @mentions, board handles and agent
+        // One name: `users.username` is what @mentions, public handles and agent
         // owners ("claude via ronin") use. Lowercased, then held to the
         // contract's rule so every user stays a valid `User`.
         displayUsername: false,

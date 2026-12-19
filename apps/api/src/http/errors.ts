@@ -7,7 +7,6 @@ const STATUS: Record<ErrorCode, number> = {
   not_found: 404,
   conflict: 409,
   not_implemented: 501,
-  board_error: 502,
   internal: 500,
 }
 

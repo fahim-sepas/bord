@@ -12,22 +12,15 @@
  * bord won't fight them until the next task event. `needsInput` is level:
  * recomputed from the tasks every time.
  *
- * These are system writes: our row changes, `issue.updated` is appended with
- * `actor: null` and `data.cause: "derived"`, and a short note is posted into
- * the issue's board thread (labelled `bord.event=issue.updated`) as board's
- * own code. It runs synchronously after each task operation in the api, and
- * in the worker for task changes made on board directly (see apps/worker).
- * Every rule is guarded by the current state, so running it twice for the
- * same task event changes nothing the second time.
+ * The calculation and the writes it causes run in one transaction with the
+ * task change, after locking the issue row: concurrent changes for one issue
+ * serialize on that lock, and a failed derivation can't leave the state stale.
  */
-import { type BordEventData, type BordEventType, issueKey, TASK_APPROVAL_KIND } from "@bord/contracts"
-import { type Db, eventLog, issues, projects, type Tx } from "@bord/db"
-import type { MessageView } from "@vercel/board"
-import { eq, sql } from "drizzle-orm"
-import type { Actor } from "../auth/types.ts"
-import { actorColumns } from "./actors.ts"
-import { EVENTS_CHANNEL } from "./events.ts"
-import { effectiveState, issueTaskMessages, type SystemBoard } from "./tasks.ts"
+import { BORD_SYSTEM_ACTOR, type BordEventData, type IssueState, TASK_APPROVAL_KIND } from "@bord/contracts"
+import { type Db, issues, tasks, type Tx } from "@bord/db"
+import { and, asc, eq, sql } from "drizzle-orm"
+import { appendEvent } from "./events.ts"
+import { addHistory } from "./history.ts"
 
 export type DerivedTrigger = {
   /** A task of the issue was just claimed. */
@@ -36,7 +29,7 @@ export type DerivedTrigger = {
   completed?: boolean
 }
 
-export type DerivedDeps = { db: Db; board: SystemBoard }
+export type DerivedDeps = { db: Db }
 
 export type DerivedChange = {
   eventId: number
@@ -44,127 +37,98 @@ export type DerivedChange = {
   note: string
 }
 
-/**
- * Appends to the event log with a payload. (services/events.ts#appendEvent
- * predates `data`; this is the same insert with it.)
- */
-export async function recordEvent(
-  db: Db | Tx,
-  event: {
-    type: BordEventType
-    actor?: Actor | null
-    /** Instead of `actor`, when only the stored columns are known (the worker). */
-    actorColumns?: { userId: string; agentName: string | null } | null
-    projectId?: string | null
-    issueId?: string | null
-    messageId?: string | null
-    userId?: string | null
-    data?: BordEventData
-  }
-): Promise<number> {
-  const who = event.actor ? actorColumns(event.actor) : (event.actorColumns ?? null)
-  const [row] = await db
-    .insert(eventLog)
-    .values({
-      type: event.type,
-      actorUserId: who?.userId ?? null,
-      actorAgentName: who?.agentName ?? null,
-      projectId: event.projectId ?? null,
-      issueId: event.issueId ?? null,
-      messageId: event.messageId ?? null,
-      userId: event.userId ?? null,
-      data: event.data ?? {},
-    })
-    .returning({ id: eventLog.id })
-  await db.execute(sql`select pg_notify(${EVENTS_CHANNEL}, '')`)
-  return row!.id
+/** The database clock, so leases and derivation agree across hosts. */
+export async function databaseNow(db: Db | Tx): Promise<Date> {
+  const rows = await db.execute<{ ms: number }>(
+    sql`select (extract(epoch from clock_timestamp()) * 1000)::double precision as ms`
+  )
+  return new Date(Number(rows[0]!.ms))
 }
 
-/** Re-derives one issue from its tasks. Returns what changed, or null. */
+export { appendEvent as recordEvent } from "./events.ts"
+
+/**
+ * Re-derives one issue from its tasks inside the caller's transaction. The
+ * caller must already hold the issue row lock (or accept that this call takes
+ * it before reading tasks, serializing with other task changes).
+ */
+export async function applyDerivedStateIn(
+  tx: Tx,
+  issueId: string,
+  trigger: DerivedTrigger = {}
+): Promise<DerivedChange | null> {
+  const [issue] = await tx.select().from(issues).where(eq(issues.id, issueId)).for("update")
+  if (!issue) return null
+  const [question] = await tx
+    .select({ id: tasks.id, blockedReason: tasks.blockedReason })
+    .from(tasks)
+    .where(
+      and(
+        eq(tasks.issueId, issueId),
+        eq(tasks.state, "blocked"),
+        sql`${tasks.blockedKind} is distinct from ${TASK_APPROVAL_KIND}`
+      )
+    )
+    .orderBy(asc(tasks.createdAt), sql`${tasks.id}::numeric`)
+    .limit(1)
+  // A completion is the only edge that can initiate automatic review.
+  const [remaining] =
+    trigger.completed && issue.state === "in_progress"
+      ? await tx
+          .select({ id: tasks.id })
+          .from(tasks)
+          .where(and(eq(tasks.issueId, issueId), sql`${tasks.state} not in ('completed','canceled')`))
+          .limit(1)
+      : []
+  const needsInput = question !== undefined
+
+  const changes: DerivedChange["changes"] = {}
+  const why: string[] = []
+  let state: IssueState = issue.state
+  if (trigger.claimed && (state === "backlog" || state === "todo")) {
+    state = "in_progress"
+    why.push("a task was claimed")
+  }
+  if (trigger.completed && state === "in_progress" && !remaining) {
+    state = "in_review"
+    why.push("all its tasks are completed")
+  }
+  if (state !== issue.state) changes.state = { from: issue.state, to: state }
+  if (needsInput !== issue.needsInput) {
+    changes.needsInput = { from: issue.needsInput, to: needsInput }
+    why.push(needsInput ? `a task asks: ${question!.blockedReason ?? ""}` : "no task is waiting on a person")
+  }
+  if (Object.keys(changes).length === 0) return null
+
+  await tx.update(issues).set({ state, needsInput }).where(eq(issues.id, issueId))
+  const note = why.join("; ")
+  const messageId = await addHistory(tx, issue.projectId, issueId, {
+    kind: "issue_updated",
+    actor: BORD_SYSTEM_ACTOR,
+    changes: Object.entries(changes).map(([field, change]) => ({ field, ...change })),
+    note,
+  })
+  const eventId = await appendEvent(tx, {
+    messageId,
+    type: "issue.updated",
+    actor: null,
+    projectId: issue.projectId,
+    issueId,
+    data: {
+      changes,
+      cause: "derived",
+      note,
+      ...(needsInput && changes.needsInput ? { taskId: question!.id } : {}),
+    },
+  })
+  return { eventId, changes, note }
+}
+
+/** Re-derives one issue in its own transaction. Returns what changed, or null. */
 export async function applyDerivedState(
   deps: DerivedDeps,
   issueId: string,
   trigger: DerivedTrigger = {}
 ): Promise<DerivedChange | null> {
-  const [found] = await deps.db
-    .select({ channel: projects.boardChannel, projectKey: projects.key, number: issues.number })
-    .from(issues)
-    .innerJoin(projects, eq(issues.projectId, projects.id))
-    .where(eq(issues.id, issueId))
-  if (!found) return null
-
-  const messages = await issueTaskMessages((q) => deps.board.listTasks(q), { id: issueId, channel: found.channel })
-  const now = Date.now()
-  const live = messages.map((m) => effectiveState(m, now)).filter((s) => s !== "canceled")
-  const allCompleted = live.length > 0 && live.every((s) => s === "completed")
-  const question = messages.find((m) => m.task!.state === "blocked" && m.task!.blocked?.kind !== TASK_APPROVAL_KIND)
-  const needsInput = question !== undefined
-
-  const result = await deps.db.transaction(async (tx) => {
-    const [issue] = await tx.select().from(issues).where(eq(issues.id, issueId)).for("update")
-    if (!issue) return null
-    const changes: DerivedChange["changes"] = {}
-    const why: string[] = []
-    let state = issue.state
-    if (trigger.claimed && (state === "backlog" || state === "todo")) {
-      state = "in_progress"
-      why.push("a task was claimed")
-    }
-    if (trigger.completed && state === "in_progress" && allCompleted) {
-      state = "in_review"
-      why.push("all its tasks are completed")
-    }
-    if (state !== issue.state) changes.state = { from: issue.state, to: state }
-    if (needsInput !== issue.needsInput) {
-      changes.needsInput = { from: issue.needsInput, to: needsInput }
-      why.push(needsInput ? `a task asks: ${question!.task!.blocked!.reason}` : "no task is waiting on a person")
-    }
-    if (Object.keys(changes).length === 0) return null
-
-    await tx.update(issues).set({ state, needsInput }).where(eq(issues.id, issueId))
-    const note = why.join("; ")
-    const eventId = await recordEvent(tx, {
-      type: "issue.updated",
-      actor: null,
-      projectId: issue.projectId,
-      issueId,
-      data: {
-        changes,
-        cause: "derived",
-        note,
-        ...(needsInput && changes.needsInput ? { taskId: question!.id } : {}),
-      },
-    })
-    return { eventId, changes, note, threadId: issue.boardThreadId }
-  })
-  if (!result) return null
-
-  if (result.threadId) {
-    const key = issueKey(found.projectKey, found.number)
-    let message: MessageView | null = null
-    try {
-      message = await deps.board.reply(result.threadId, {
-        text: noteText(key, result.changes, result.note),
-        labels: { "bord.event": "issue.updated", "bord.cause": "derived" },
-        key: `bord-derived-${result.eventId}`,
-      })
-    } catch (error) {
-      console.warn(`[bord] couldn't post the derived change of ${key}:`, error)
-    }
-    // getTimeline joins a thread event to its diff by board message id.
-    if (message) {
-      await deps.db
-        .update(eventLog)
-        .set({ messageId: message.id })
-        .where(eq(eventLog.id, result.eventId))
-    }
-  }
-  return { eventId: result.eventId, changes: result.changes, note: result.note }
-}
-
-function noteText(key: string, changes: DerivedChange["changes"], note: string) {
-  const lines = Object.entries(changes).map(([field, { from, to }]) =>
-    field === "needsInput" ? (to ? "needs input" : "no longer needs input") : `${field}: ${String(from)} → ${String(to)}`
-  )
-  return `${key} ${lines.join(", ")} (bord: ${note})`
+  return deps.db.transaction((tx) => applyDerivedStateIn(tx, issueId, trigger))
 }

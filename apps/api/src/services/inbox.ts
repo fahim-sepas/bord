@@ -29,7 +29,8 @@ export async function listInbox(db: Db, actor: Actor, query: ParsedQuery<"listIn
     .innerJoin(projects, eq(issues.projectId, projects.id))
     .leftJoin(actorUsers, eq(inboxItems.actorUserId, actorUsers.id))
     .where(and(...where))
-    .orderBy(desc(inboxItems.createdAt), desc(inboxItems.id))
+    // A worker batch shares one transaction timestamp. Preserve publication order within it.
+    .orderBy(desc(inboxItems.createdAt), desc(inboxItems.sourceEventId), desc(inboxItems.id))
     .limit(limit + 1)
     .offset(offset)
   const items: InboxItem[] = rows.slice(0, limit).map((r) => ({

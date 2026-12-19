@@ -12,12 +12,11 @@ import { writeFileSync } from "node:fs"
 import { fileURLToPath } from "node:url"
 import type { CreateIssue } from "@bord/contracts"
 import { CreateIssue as CreateIssueSchema } from "@bord/contracts"
-import { accounts, agentKeys, createDb, issues, type Db, projects, users, type UserRow } from "@bord/db"
+import { accounts, agentKeys, createDb, requireNativeSchema, issues, type Db, projects, users, type UserRow } from "@bord/db"
 import { hashPassword } from "better-auth/crypto"
 import { and, count, eq, isNull } from "drizzle-orm"
 import { generateAgentKey } from "./auth/agent-keys.ts"
 import type { Actor } from "./auth/types.ts"
-import { createBoardService } from "./board/index.ts"
 import { loadConfig } from "./config.ts"
 import { createIssue } from "./services/issues.ts"
 import { createProject } from "./services/projects.ts"
@@ -29,7 +28,7 @@ const PEOPLE = [
 ]
 
 const PROJECTS = [
-  { key: "API", name: "API", description: "The bord REST API, auth, and board integration." },
+  { key: "API", name: "API", description: "The bord REST API, auth, and task coordination." },
   { key: "WEB", name: "Web", description: "The Next.js web app: issue list, kanban, issue page, inbox." },
 ]
 
@@ -39,7 +38,7 @@ const ISSUES: SeedIssue[] = [
   {
     project: "API", by: "ronin", assignee: "ronin", state: "in_progress", priority: "high", estimate: 5,
     title: "Exchange agent keys for short-lived JWTs",
-    description: "Agents currently send their key on every request. The api should act as an OIDC issuer and exchange a key for a 15-minute JWT that board can verify too.\n\n- [ ] `/api/v1/auth/agent-token`\n- [ ] JWKS endpoint\n- [ ] board trusts our issuer",
+    description: "Agents currently send their key on every request. The api should act as an OIDC issuer and exchange a key for a 15-minute JWT.\n\n- [ ] `/api/v1/auth/agent-token`\n- [ ] JWKS endpoint\n- [ ] test token expiry",
     labels: ["type=feature", "area=auth"],
   },
   {
@@ -50,7 +49,7 @@ const ISSUES: SeedIssue[] = [
   },
   {
     project: "API", by: "claude", assignee: "bob", state: "in_review", priority: "medium", estimate: 2,
-    title: "Post issue edits into the board thread",
+    title: "Record issue edits in the timeline",
     description: "Every PATCH should post a compact event message (`state: todo → in_progress`) into the issue's thread so the thread is the one audit trail.",
     labels: ["type=feature", "area=timeline"],
   },
@@ -62,9 +61,9 @@ const ISSUES: SeedIssue[] = [
   },
   {
     project: "API", by: "ronin", assignee: "ronin", state: "done", priority: "high", estimate: 1,
-    title: "Mount board on Postgres",
-    description: "`board({ backend: postgres() })` at `/api/board`, sharing our database.",
-    labels: ["type=chore", "area=board"],
+    title: "Store collaboration history in Postgres",
+    description: "Persist messages and task transitions with issue history.",
+    labels: ["type=chore", "area=database"],
   },
   {
     project: "WEB", by: "alice", assignee: "alice", state: "in_progress", priority: "high", estimate: 8,
@@ -122,9 +121,8 @@ async function main() {
   }
   const config = loadConfig()
   const { db, close } = createDb(config.databaseUrl)
-  const board = createBoardService(config, db)
   try {
-    await board.backend.migrate()
+    await requireNativeSchema(db)
     const people = await upsertUsers(db)
     const password = process.env.BORD_SEED_PASSWORD || "bord-dev-password"
     // Only the seeded people: never reset an account someone created.
@@ -137,7 +135,7 @@ async function main() {
     for (const p of PROJECTS) {
       const [existing] = await db.select().from(projects).where(eq(projects.key, p.key))
       if (!existing) {
-        await createProject({ db, board }, actorOf("ronin"), { ...p, requireAgentTaskApproval: false })
+        await createProject({ db }, actorOf("ronin"), { ...p, requireAgentTaskApproval: false })
         console.log(`project ${p.key} created`)
       }
     }
@@ -151,7 +149,7 @@ async function main() {
       }
       for (const { by, assignee, ...seed } of ISSUES.filter((i) => i.project === p.key)) {
         const input = CreateIssueSchema.parse({ ...seed, assigneeUserId: assignee ? people.get(assignee)!.id : null })
-        const issue = await createIssue({ db, board }, actorOf(by), input)
+        const issue = await createIssue({ db }, actorOf(by), input)
         console.log(`  ${issue.key} [${issue.state}] ${issue.title} (by ${issue.createdBy.displayName})`)
       }
     }
@@ -164,7 +162,6 @@ async function main() {
     console.log(`\nsign in at http://localhost:3000/login as ronin / ${password}, or:`)
     console.log(`  curl -H "Authorization: Bearer $(cat .dev-agent-key)" localhost:${config.port}/api/v1/me`)
   } finally {
-    await board.close()
     await close()
   }
 }

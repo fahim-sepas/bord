@@ -6,6 +6,7 @@
  * or all when null). Deliver: POST the `BordEvent` JSON, signed with the
  * webhook's secret; a 2xx is delivered, anything else is retried with backoff
  * until `maxAttempts`, then `failed`. Every attempt updates the delivery row.
+ * Due checks and attempt times use the database clock.
  *
  * Headers:
  * - `x-bord-signature-256: sha256=<hex HMAC-SHA256(secret, raw body)>`
@@ -13,7 +14,7 @@
  */
 import { createHmac, timingSafeEqual } from "node:crypto"
 import { type Db, type EventLogRow, eventLog, type Tx, webhookDeliveries, webhooks } from "@bord/db"
-import { and, asc, eq, inArray, lte, sql } from "drizzle-orm"
+import { and, asc, eq, inArray, sql } from "drizzle-orm"
 import {
   allowPrivateWebhookUrls,
   checkResolvedWebhookHost,
@@ -73,8 +74,9 @@ export type DeliveryOptions = {
 }
 
 /**
- * Attempts every delivery that's due. Each is first pushed 10 minutes out
- * (so a crash mid-request retries it later rather than never), then settled.
+ * Attempts every delivery that's due, by the database clock. Each is first
+ * pushed 10 minutes out (so a crash mid-request retries it later rather than
+ * never), then settled.
  */
 export async function deliverDue(db: Db, options: DeliveryOptions = {}): Promise<{ delivered: number; failed: number; retried: number }> {
   const fetchFn = options.fetch ?? globalThis.fetch
@@ -84,17 +86,16 @@ export async function deliverDue(db: Db, options: DeliveryOptions = {}): Promise
       : options.fetch !== undefined || allowPrivateWebhookUrls()
   const backoff = options.backoffMs ?? DEFAULT_BACKOFF_MS
   const maxAttempts = backoff.length + 1
-  const now = new Date()
   const due = await db
     .update(webhookDeliveries)
-    .set({ nextAttemptAt: new Date(now.getTime() + 600_000) })
+    .set({ nextAttemptAt: sql`now() + interval '10 minutes'` })
     .where(
       inArray(
         webhookDeliveries.id,
         db
           .select({ id: webhookDeliveries.id })
           .from(webhookDeliveries)
-          .where(and(eq(webhookDeliveries.status, "pending"), lte(webhookDeliveries.nextAttemptAt, now)))
+          .where(and(eq(webhookDeliveries.status, "pending"), sql`${webhookDeliveries.nextAttemptAt} <= now()`))
           .orderBy(asc(webhookDeliveries.nextAttemptAt))
           .limit(options.batch ?? 20)
           .for("update", { skipLocked: true })
@@ -161,16 +162,17 @@ export async function deliverDue(db: Db, options: DeliveryOptions = {}): Promise
     }
     const done = error === null
     const giveUp = !done && (attempts >= maxAttempts || !hook || !hook.active || !event || blocked)
+    const retryDelayMs = backoff[attempts - 1] ?? 0
     await db
       .update(webhookDeliveries)
       .set({
         attempts,
-        lastAttemptAt: new Date(),
+        lastAttemptAt: sql`now()`,
         responseStatus,
         lastError: error,
         status: done ? "delivered" : giveUp ? "failed" : "pending",
-        deliveredAt: done ? new Date() : null,
-        nextAttemptAt: done || giveUp ? new Date() : new Date(Date.now() + backoff[attempts - 1]!),
+        deliveredAt: done ? sql`now()` : null,
+        nextAttemptAt: done || giveUp ? sql`now()` : sql`now() + make_interval(secs => ${retryDelayMs / 1000})`,
       })
       .where(eq(webhookDeliveries.id, delivery.id))
     if (done) tally.delivered++

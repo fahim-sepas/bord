@@ -1,3 +1,4 @@
+import { attachmentHandlers } from "./attachments.ts"
 import type { Handlers } from "../http/router.ts"
 import { activityHandlers } from "./activity.ts"
 import { commentHandlers } from "./comments.ts"
@@ -23,6 +24,7 @@ import { webhookHandlers } from "./webhooks.ts"
  */
 export const handlers: Handlers = {
   ...metaHandlers,
+  ...attachmentHandlers,
   ...identityHandlers,
   ...projectHandlers,
   ...pulseHandlers,

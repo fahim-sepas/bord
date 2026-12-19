@@ -6,8 +6,7 @@ import { Id } from "./common.ts"
  * always acts *for* a person (the owner of its agent key) and is shown as
  * "claude via ronin".
  *
- * `boardActorId` is the same identity in `@vercel/board`'s scheme, so a
- * board message's author can be matched to it (see `parseBoardActorId`).
+ * The stable boardActorId identifies the person or named agent across key changes.
  */
 export const UserActorRef = z.object({
   kind: z.literal("user"),
@@ -20,7 +19,7 @@ export type UserActorRef = z.infer<typeof UserActorRef>
 
 export const AgentActorRef = z.object({
   kind: z.literal("agent"),
-  /** Null when the key was deleted or the actor came from board alone. */
+  /** Null when the key was deleted or the actor was imported. */
   agentKeyId: Id.nullable(),
   agentName: z.string(),
   ownerUserId: Id,
@@ -33,7 +32,7 @@ export type AgentActorRef = z.infer<typeof AgentActorRef>
 
 /**
  * bord itself, for writes no person or agent made: derived state changes and
- * board's own events (`task.ready` when a dependency completes, lease expiry).
+ * automatic task transitions (`task.ready` when a dependency completes, lease expiry).
  * Rendered as "bord".
  */
 export const SystemActorRef = z.object({
@@ -52,14 +51,14 @@ export const ActorRef = z.discriminatedUnion("kind", [
 ])
 export type ActorRef = z.infer<typeof ActorRef>
 
-/** The actor for bord's own writes: derived issue state and board's own events. */
+/** The actor for bord's own writes: derived issue state and automatic task transitions. */
 export const BORD_SYSTEM_ACTOR: SystemActorRef = {
   kind: "system",
   name: "bord",
   displayName: "bord",
 }
 
-/** Agent names are board profile names: a letter, then up to 31 letters, digits or hyphens. */
+/** Agent names are public profile names: a letter, then up to 31 letters, digits or hyphens. */
 export const AgentName = z
   .string()
   .regex(
@@ -67,7 +66,7 @@ export const AgentName = z
     "a letter, then up to 31 letters, digits or hyphens"
   )
 
-/** Principal scheme for our people on board. Never registered by a sync. */
+/** Principal scheme for our people. Never registered by a sync. */
 export const BOARD_USER_PREFIX = "bord:user:"
 
 /** `bord:user:<userId>` for a person, `bord:user:<ownerId>+<agent>` for an agent. */
@@ -75,7 +74,7 @@ export function boardActorId(userId: string, agentName?: string | null) {
   return `${BOARD_USER_PREFIX}${userId}${agentName ? `+${agentName.toLowerCase()}` : ""}`
 }
 
-/** The inverse of `boardActorId`. Null for actors that aren't ours (board's own code, syncs). */
+/** The inverse of `boardActorId`. Null for actors that aren't ours. */
 export function parseBoardActorId(
   id: string
 ): { userId: string; agentName: string | null } | null {

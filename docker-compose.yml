@@ -1,4 +1,4 @@
-# Dev infrastructure for bord: Postgres (our tables + board's) and MinIO (board attachments).
+# Local PostgreSQL and MinIO storage for Bord.
 #   docker compose up -d
 # Host ports are overridable so they don't clash with other local stacks.
 name: bord

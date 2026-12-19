@@ -334,7 +334,7 @@ function AgentCard({ agent }: { agent: PulseAgentStatus }) {
                 <IssueHoverLink issueKey={issue.key} className="font-mono text-[0.6875rem]">
                   {issue.key} · {issue.title}
                 </IssueHoverLink>
-                {task.claim ? <LeaseMeter until={task.claim.until} /> : null}
+                {task.claim ? <LeaseMeter until={task.claim.until} renewedAt={task.updatedAt} /> : null}
               </div>
               <p className="line-clamp-2 text-xs text-muted-foreground">{firstLine(task.text)}</p>
             </li>

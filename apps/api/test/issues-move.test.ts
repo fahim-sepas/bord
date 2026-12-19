@@ -1,6 +1,6 @@
 import type { Issue } from "@bord/contracts"
-import { eventLog, type UserRow } from "@bord/db"
-import { eq } from "drizzle-orm"
+import { activity, eventLog, type UserRow } from "@bord/db"
+import { asc, eq } from "drizzle-orm"
 import { afterAll, beforeAll, describe, expect, it } from "vitest"
 import { startApi, type TestApi } from "./harness.ts"
 
@@ -47,6 +47,9 @@ describe("issue order on the board", () => {
     expect(moved.updatedAt).toBe(before.updatedAt) // a reorder isn't an edit
     const events = await api.db.select().from(eventLog).where(eq(eventLog.issueId, moved.id))
     expect(events.map((e) => e.type)).toEqual(["issue.created"])
+    // A reorder is layout, not history: only the creation snapshot is kept.
+    const history = await api.db.select().from(activity).where(eq(activity.issueId, moved.id))
+    expect(history.map((row) => row.entry.kind)).toEqual(["issue_created"])
 
     await api.as(ronin).issues.move(c!, { after: b }) // to the bottom
     expect(await column("todo")).toEqual([a, b, c])
@@ -56,7 +59,7 @@ describe("issue order on the board", () => {
     expect(await column("todo")).toEqual([c, b, a])
   })
 
-  it("moves to another column at a position, as an edit with its thread post", async () => {
+  it("moves to another column at a position, as an edit with native history", async () => {
     const [x] = await column("todo")
     const d = await create("D", "in_progress")
     const e = await create("E", "in_progress")
@@ -65,6 +68,11 @@ describe("issue order on the board", () => {
     expect(await column("in_progress")).toEqual([e.key, x, d.key])
     const events = await api.db.select().from(eventLog).where(eq(eventLog.issueId, moved.id))
     expect(events.map((ev) => ev.type)).toContain("issue.updated")
+    const history = await api.db.select().from(activity).where(eq(activity.issueId, moved.id)).orderBy(asc(activity.position))
+    expect(history.at(-1)?.entry).toMatchObject({
+      kind: "issue_updated",
+      changes: [{ field: "state", from: "todo", to: "in_progress" }],
+    })
 
     // Into an empty column: a state change alone keeps its rank.
     const into = await api.as(ronin).issues.move(e.key, { state: "in_review" })

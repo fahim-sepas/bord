@@ -1,16 +1,13 @@
 import { z } from "zod"
 import { Id, queryBool, Timestamp } from "./common.ts"
 
-/** `API`, `WEB`: 2–10 uppercase letters/digits, starting with a letter. Issues read `API-123`. */
+/** Permanent project key used in issue references. */
 export const ProjectKey = z
   .string()
   .regex(/^[A-Z][A-Z0-9]{1,9}$/, "2-10 uppercase letters or digits, starting with a letter")
 export type ProjectKey = z.infer<typeof ProjectKey>
 
-/**
- * A project's board channel. Board channels are lowercase, so project `API`
- * lives in `projects/api`. Issue threads and their tasks are threads there.
- */
+/** Stable project slug kept in existing SDK responses. */
 export function projectChannel(key: string) {
   return `projects/${key.toLowerCase()}`
 }
@@ -37,7 +34,7 @@ export const CreateProject = z.object({
 })
 export type CreateProject = z.input<typeof CreateProject>
 
-/** The key is permanent: issue keys and the board channel are derived from it. */
+/** The key is permanent: issue keys and the channel slug are derived from it. */
 export const UpdateProject = z
   .object({
     name: z.string().trim().min(1).max(120),

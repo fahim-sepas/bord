@@ -30,6 +30,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Skeleton } from "@/components/ui/skeleton"
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group"
 import { fullDateTime, timeAgo } from "@/lib/format"
+import { useLiveStatus } from "@/components/live-updates"
 import { type ActivityLive, useActivity, useProjects, useUserMap } from "@/lib/queries"
 
 const DAY_FORMAT = new Intl.DateTimeFormat("en", { month: "short", day: "numeric" })
@@ -63,7 +64,7 @@ function groupByDay(entries: ActivityEntry[]): DayGroup[] {
   return groups
 }
 
-/** What each board task event reads as after the actor's name. */
+/** What each task event reads as after the actor's name. */
 const TASK_VERB: Record<string, string> = {
   "task.created": "created task",
   "task.assigned": "assigned task",
@@ -275,10 +276,10 @@ export function ActivityView() {
     router.replace(query ? `/activity?${query}` : "/activity", { scroll: false })
   }
 
-  const channel = project ? (projects.find((p) => p.key === project)?.boardChannel ?? null) : "projects/"
+  const liveState = useLiveStatus()
   const filter = React.useMemo(() => ({ project, who }), [project, who])
   // A project in the URL is only known once projects load: wait rather than show every project first.
-  const { query: activity, live: liveState, arrived } = useActivity(filter, channel, !(projectParam && projectsPending))
+  const { query: activity, arrived } = useActivity(filter, !(projectParam && projectsPending))
   const entries = activity.data?.items ?? []
   const arrivedShown = entries.filter((entry) => arrived.has(entry.id)).length
 
@@ -286,7 +287,7 @@ export function ActivityView() {
     { value: "all", label: "All projects" },
     ...projects.map((p) => ({ value: p.key, label: `${p.key} · ${p.name}` })),
   ]
-  const live = LIVE_COPY[liveState]
+  const live = LIVE_COPY[liveState === "unavailable" ? "offline" : liveState]
 
   return (
     <div className="flex h-full min-h-0 flex-col">

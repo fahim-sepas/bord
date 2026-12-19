@@ -1,5 +1,6 @@
 // `bord --help` and `bord <command> --help`. Written for agents: they say what
 // the command does *and* how it fits the claim → work → complete/block loop.
+import { DEFAULT_LEASE_SECONDS } from "@bord/contracts"
 import type { Command, OptionSpec } from "./args.ts"
 import { table } from "./output.ts"
 
@@ -31,7 +32,7 @@ const WORKFLOW = [
   '     or ask      bord tasks block <taskId> "Which repo should this land in?"',
   "                  then wait: a reply in the issue's thread unblocks the task.",
   "",
-  "  A claim is a lease (5 minutes by default): call tasks renew before it expires.",
+  `  A claim is a lease (${DEFAULT_LEASE_SECONDS / 60} minutes by default): call tasks renew before it expires.`,
   "  The claim token is saved locally, so complete/fail/block/renew/release reuse it.",
   "  Agents cannot move an issue to done or canceled; a person does that.",
 ]
