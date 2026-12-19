@@ -57,6 +57,13 @@
       "when": 1797682578802,
       "tag": "0007_retry_safe_creates",
       "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "7",
+      "when": 1797685482284,
+      "tag": "0008_legacy_schema_guard",
+      "breakpoints": true
     }
   ]
 }

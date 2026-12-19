@@ -663,12 +663,13 @@ async function importInTransaction(
   }
   // On an in-place upgrade, verify the cutover against actual materialized
   // versions in the pinned backend. A stale or truncated snapshot must fail.
-  const [source] = await tx.execute(sql`select to_regclass('public.board_messages') as name`)
-  if (source?.name) {
+  const versions = new Map(snapshot.messages.map((m) => [String(m.id), String(m.version)]))
+  for (const schema of ["bord", "public"]) {
+    const [source] = await tx.execute(sql`select to_regclass(${schema + ".board_messages"}) as name`)
+    if (!source?.name) continue
     const rows = await tx.execute<{ id: string; channel: string; deleted: boolean; version: string }>(sql`
       select id::text as id, channel, deleted, data::jsonb->>'version' as version
-      from public.board_messages`)
-    const versions = new Map(snapshot.messages.map((m) => [String(m.id), String(m.version)]))
+      from ${sql.identifier(schema)}.board_messages`)
     for (const row of rows) {
       const msg = currentById.get(row.id)
       if (

@@ -26,7 +26,7 @@ export async function nextMessageId(tx: Tx): Promise<string> {
 }
 
 /** Refuse to issue new IDs or run workers before an upgrade has finished. */
-export async function requireNativeSchema(db: Db) {
+export async function requireNativeSchema(db: Db | Tx) {
   const [row] = await db.execute(sql`
     select 1 from bord.worker_cursors
     where name = 'legacy-import' and position = '0'

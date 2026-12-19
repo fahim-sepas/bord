@@ -28,10 +28,14 @@ pnpm db:migrate
 node packages/db/src/import-board.ts --input "$snapshot" --dry-run
 ```
 
-Migration 0006 creates the native tables. If `public.board_messages` has data, it
-sets the `legacy-import` cursor to `0`. The new API, seed and worker refuse to start
-until import completes. Apply **all** migrations, including 0007. They leave the old
-tables in place. A dry run rolls back data writes. PostgreSQL sequence values can
+Apply **all** migrations through 0008. Migration 0006 creates the native tables
+and checks `public.board_messages`. Migration 0008 also checks `bord.board_messages`,
+the default location when the database role is `bord` and its schema exists.
+If both contain messages, stop and resolve the source schema before upgrading.
+Use the original role and search path for export. With legacy data present,
+the `legacy-import` cursor stays at `0` until import completes, blocking the new
+API, seed and worker. The old tables stay in place. A dry run rolls back data
+writes. PostgreSQL sequence values can
 still advance, leaving harmless gaps.
 
 Review every export and dry-run warning before applying the import. Compare the
