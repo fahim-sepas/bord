@@ -19,6 +19,7 @@ import { Button } from "@/components/ui/button"
 import { toast } from "@/components/ui/toast"
 import { errorMessage } from "@/lib/api"
 import { kanban } from "@/lib/kanban"
+import { planKanbanMove } from "@/lib/kanban-move"
 import { ISSUE_STATES, STATE_LABEL } from "@/lib/meta"
 import { compareRank, useMoveIssue, usePrefetchIssue } from "@/lib/queries"
 
@@ -68,21 +69,15 @@ export function KanbanBoard({
       onOpen={(key) => router.push(`/issues/${key}`)}
       onListsChange={(next, details) => {
         const issue = byKey.get(details.key)
-        const column = next[details.to] ?? []
-        const at = column.indexOf(details.key)
-        if (!issue || at === -1) return
-        const after = column[at - 1]
-        const before = column[at + 1]
-        const was = lists[details.from] ?? []
-        const wasAt = was.indexOf(details.key)
-        // Dropped back where it was: nothing to do.
-        if (details.from === details.to && was[wasAt - 1] === after && was[wasAt + 1] === before) return
+        if (!issue) return
+        const plan = planKanbanMove(issue, details.to as IssueState, next, lists, byKey)
+        if (!plan) return
         move.mutate(
           {
             issue,
-            state: details.to as IssueState,
-            after: (after && byKey.get(after)) || null,
-            before: (before && byKey.get(before)) || null,
+            state: plan.state,
+            after: plan.after,
+            before: plan.before,
             known: issues,
           },
           { onError: (error) => toast.error(`Couldn't move ${issue.key}`, { description: errorMessage(error) }) }

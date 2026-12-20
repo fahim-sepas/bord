@@ -18,12 +18,18 @@ import type {
   UpdateIssue,
   User,
 } from "@bord/contracts"
-import { generateKeyBetween } from "fractional-indexing"
 import * as React from "react"
 
 import { api, isApiError } from "@/lib/api"
 import { filterToQuery, type IssueFilter } from "@/lib/filters"
 import { IdempotencyKeys } from "@/lib/idempotency"
+import {
+  compareRank,
+  moveIssueBody,
+  provisionalRank,
+} from "@/lib/kanban-move"
+
+export { compareRank, provisionalRank }
 
 export const keys = {
   authConfig: ["auth-config"] as const,
@@ -258,49 +264,20 @@ export function useUpdateIssue() {
   })
 }
 
-/** Bytewise, as the server orders ranks (COLLATE "C"); ties by id, as the server breaks them. */
-export function compareRank(a: Issue, b: Issue) {
-  if (a.rank !== b.rank) return a.rank < b.rank ? -1 : 1
-  return a.id < b.id ? -1 : a.id > b.id ? 1 : 0
-}
-
-/**
- * The rank the server will give `issue` (see `moveIssue`): right after
- * `after` and before the next rank among every issue known here, else right
- * before `before`. Ranks are one sequence per project, so the next rank can
- * belong to another column's issue. Null when the list here doesn't allow one.
- */
-function provisionalRank(issue: Issue, known: Issue[], after: Issue | null, before: Issue | null): string | null {
-  const others = known.filter((i) => i.projectId === issue.projectId && i.id !== issue.id).map((i) => i.rank)
-  try {
-    if (after) {
-      const next = others.filter((r) => r > after.rank).sort()[0] ?? null
-      return generateKeyBetween(after.rank, next)
-    }
-    if (before) {
-      const prev = others.filter((r) => r < before.rank).sort().at(-1) ?? null
-      return generateKeyBetween(prev, before.rank)
-    }
-  } catch {
-    // Out of step with the server: its answer puts the card right.
-  }
-  return null
-}
-
 /**
  * Places an issue on the board: right after `after`, else before `before`, in
  * `state`'s column. The card lands at once with a provisional rank; the
- * server's answer replaces it.
+ * server's answer replaces it. In a column without same-project neighbours a
+ * move between states is a state-only change and keeps the issue's rank.
  */
 export function useMoveIssue() {
   const client = useQueryClient()
   return useMutation({
-    mutationFn: ({ issue, state, after, before }: MoveVars) =>
-      api.issues.move(issue.id, {
-        ...(state && state !== issue.state ? { state } : {}),
-        after: after?.id ?? null,
-        before: before?.id ?? null,
-      }),
+    mutationFn: async ({ issue, state, after, before }: MoveVars) => {
+      const body = moveIssueBody(issue, state, after, before)
+      if (!body) return issue
+      return api.issues.move(issue.id, body)
+    },
     onMutate: async ({ issue, state, after, before, known }) => {
       await client.cancelQueries({ queryKey: keys.issuesAll })
       const snapshot = client.getQueriesData({ queryKey: keys.issuesAll })
