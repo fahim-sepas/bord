@@ -1,28 +1,49 @@
 import { agentKeys, type Db, projects, users } from "@bord/db"
-import { and, eq, inArray, isNull, or } from "drizzle-orm"
-import { type Actor, actorUser, isAdmin } from "../auth/types.ts"
+import { eq, inArray, or } from "drizzle-orm"
+import { type Actor, isAdmin } from "../auth/types.ts"
 import type { Handlers } from "../http/router.ts"
 import { badRequest } from "../http/errors.ts"
 import { eventStream, type EventFilter, headCursor } from "../services/events.ts"
 import { findIssue } from "../services/issues.ts"
 
 /**
- * Re-checked while a stream is open: auth runs once per request, so without
- * this a person deactivated (or an agent key revoked) mid-stream keeps
- * receiving events.
+ * Re-checked while a stream is open: auth runs once per request. The stream's
+ * filter was built from this actor snapshot, so stop it when the person is
+ * deactivated or loses/gains the admin role, or when an agent key is revoked,
+ * changes project scope or changes owner. The client then reconnects with its
+ * current visibility instead of the static filter keeping revoked access.
  */
-async function stillAllowed(db: Db, actor: Actor): Promise<boolean> {
-  const [person] = await db
-    .select({ id: users.id })
-    .from(users)
-    .where(and(eq(users.id, actorUser(actor).id), isNull(users.deactivatedAt)))
-  if (!person) return false
-  if (actor.kind === "user") return true
+export async function stillAllowed(db: Db, actor: Actor): Promise<boolean> {
+  if (actor.kind === "user") {
+    const [person] = await db
+      .select({ role: users.role, deactivatedAt: users.deactivatedAt })
+      .from(users)
+      .where(eq(users.id, actor.user.id))
+    if (!person || person.deactivatedAt) return false
+    return (person.role === "admin") === isAdmin(actor)
+  }
+
   const [key] = await db
-    .select({ id: agentKeys.id })
+    .select({
+      id: agentKeys.id,
+      ownerUserId: agentKeys.ownerUserId,
+      projectId: agentKeys.projectId,
+      revokedAt: agentKeys.revokedAt,
+      ownerDeactivatedAt: users.deactivatedAt,
+    })
     .from(agentKeys)
-    .where(and(eq(agentKeys.id, actor.agentKeyId), isNull(agentKeys.revokedAt)))
-  return Boolean(key)
+    .innerJoin(users, eq(agentKeys.ownerUserId, users.id))
+    .where(eq(agentKeys.id, actor.agentKeyId))
+  if (!key || key.revokedAt || key.ownerDeactivatedAt) return false
+  return key.ownerUserId === actor.owner.id && key.projectId === actor.projectScope
+}
+
+/** Cursors are bigserial ids, but JS must keep them exact (safe integers). */
+function parseCursor(resume: string): number {
+  if (!/^\d+$/.test(resume)) throw badRequest("invalid cursor: pass back an event's cursor")
+  const cursor = Number(resume)
+  if (!Number.isSafeInteger(cursor)) throw badRequest("invalid cursor: pass back an event's cursor")
+  return cursor
 }
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
@@ -58,8 +79,7 @@ export const eventHandlers = {
     const resume = query.after ?? c.req.header("last-event-id")
     let start: number
     if (resume !== undefined && resume !== "") {
-      if (!/^\d+$/.test(resume)) throw badRequest("invalid cursor: pass back an event's cursor")
-      start = Number(resume)
+      start = parseCursor(resume)
     } else start = await headCursor(deps.db)
 
     return eventStream(deps.db, filter, start, {
