@@ -19,6 +19,11 @@ import { ActorAvatar, ActorName } from "@/components/common/actor"
 import { LeaseMeter } from "@/components/common/lease-meter"
 import { Markdown } from "@/components/common/markdown"
 import { QueryError } from "@/components/common/not-available"
+import {
+  parsePlanEntries,
+  runBatchPlan,
+  type BatchRetryState,
+} from "@/components/issue/tasks-plan"
 import { TaskDependencyTree, TaskWaterfallView } from "@/components/issue/tasks-visuals"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
@@ -63,6 +68,7 @@ import { Textarea } from "@/components/ui/textarea"
 import { toast } from "@/components/ui/toast"
 import { api, errorMessage } from "@/lib/api"
 import { timeAgo } from "@/lib/format"
+import { IdempotencyKeys } from "@/lib/idempotency"
 import { isTaskOpen, TASK_STATE_LABEL, TASK_STATE_TONE } from "@/lib/meta"
 import { useInvalidateIssue, useMe, useTasks } from "@/lib/queries"
 import { forgetClaim, getClaim, saveClaim } from "@/lib/task-claims"
@@ -302,15 +308,6 @@ function TasksPanel({ issue }: { issue: Issue }) {
   )
 }
 
-function parsePlanEntries(raw: string): { lineIndex: number; text: string }[] {
-  const entries: { lineIndex: number; text: string }[] = []
-  raw.split("\n").forEach((line, lineIndex) => {
-    const cleaned = line.replace(/^\s*(?:[-*+]|\d+[.)]|\[[ xX]\])\s+/, "").trim()
-    if (cleaned) entries.push({ lineIndex, text: cleaned })
-  })
-  return entries
-}
-
 function CreateTaskForm({
   issue,
   tasks,
@@ -331,6 +328,10 @@ function CreateTaskForm({
   const textId = React.useId()
   const claimId = React.useId()
   const chainId = React.useId()
+  const batchRetryRef = React.useRef<BatchRetryState | null>(null)
+  const busyRef = React.useRef(false)
+  const generationRef = React.useRef(0)
+  const [taskKeys] = React.useState(() => new IdempotencyKeys())
 
   const waitable = tasks.filter((task) => isTaskOpen(task.state))
   const labelFor = React.useCallback(
@@ -343,70 +344,94 @@ function CreateTaskForm({
 
   const planEntries = React.useMemo(() => parsePlanEntries(batchText), [batchText])
 
+  React.useEffect(() => {
+    generationRef.current += 1
+    batchRetryRef.current = null
+    taskKeys.clear()
+  }, [issue.key, taskKeys])
+
+  React.useEffect(
+    () => () => {
+      generationRef.current += 1
+    },
+    []
+  )
+
+  function closeForm() {
+    generationRef.current += 1
+    batchRetryRef.current = null
+    taskKeys.clear()
+    onClose()
+  }
+
   async function submit() {
-    if (busy) return
-    if (mode === "batch") {
-      if (planEntries.length === 0) return
-      setBusy(true)
-      const rawLines = batchText.split("\n")
-      let prevId: string | null = null
-      let createdCount = 0
-      try {
-        for (const entry of planEntries) {
-          const stepNeeds = chainSequentially && prevId ? [prevId] : []
-          const created = await api.tasks.create(issue.key, {
-            text: entry.text,
-            needs: stepNeeds,
-            claim: false,
-          })
-          prevId = created.task.id
-          createdCount++
+    if (busyRef.current) return
+    if (mode === "batch" ? planEntries.length === 0 : !text.trim()) return
+    busyRef.current = true
+    setBusy(true)
+    const generation = generationRef.current
+    try {
+      if (mode === "batch") {
+        const outcome = await runBatchPlan({
+          issueKey: issue.key,
+          rawText: batchText,
+          existing: batchRetryRef.current,
+          chainSequentially,
+          create: (issueKey, body, { idempotencyKey }) =>
+            api.tasks.create(issueKey, body, { idempotencyKey }),
+        })
+        if (generation !== generationRef.current) return
+        if (outcome.status === "success") {
+          batchRetryRef.current = null
+          taskKeys.clear()
+          invalidate()
+          toast.success(
+            `Added ${outcome.created} ${chainSequentially ? "chained" : "parallel"} task${outcome.created === 1 ? "" : "s"}`
+          )
+          onClose()
+          return
         }
-        invalidate()
-        toast.success(
-          `Added ${createdCount} ${chainSequentially ? "chained" : "parallel"} task${createdCount === 1 ? "" : "s"}`
-        )
-        onClose()
-      } catch (error) {
-        if (createdCount > 0) {
-          const nextEntry = planEntries[createdCount]
-          const remaining = nextEntry ? rawLines.slice(nextEntry.lineIndex).join("\n") : ""
-          setBatchText(remaining)
+        batchRetryRef.current = outcome.plan
+        if (outcome.remainingText !== null) {
+          setBatchText(outcome.remainingText)
         }
         invalidate()
         toast.error(
-          createdCount > 0
-            ? `Added ${createdCount} of ${planEntries.length} tasks before error: ${errorMessage(error)}`
-            : errorMessage(error)
+          outcome.created > 0
+            ? `Added ${outcome.created} of ${outcome.total} tasks before error: ${errorMessage(outcome.error)}`
+            : errorMessage(outcome.error)
         )
-      } finally {
-        setBusy(false)
+        return
       }
-      return
-    }
 
-    const value = text.trim()
-    if (!value) return
-    setBusy(true)
-    try {
-      const created = await api.tasks.create(issue.key, {
-        text: value,
-        needs,
-        claim,
-      })
-      if (created.claim) {
-        saveClaim(created.task.id, {
-          epoch: created.claim.epoch,
-          token: created.claim.token,
-          until: created.claim.until,
+      const value = text.trim()
+      const body = { text: value, needs, claim }
+      const idempotencyKey = taskKeys.key("createTask", issue.key, body)
+      try {
+        const created = await api.tasks.create(issue.key, body, {
+          idempotencyKey,
         })
+        if (generation !== generationRef.current) return
+        taskKeys.reset("createTask", issue.key)
+        batchRetryRef.current = null
+        if (created.claim) {
+          saveClaim(created.task.id, {
+            epoch: created.claim.epoch,
+            token: created.claim.token,
+            until: created.claim.until,
+          })
+        }
+        invalidate()
+        toast.success("Task added")
+        onClose()
+      } catch (error) {
+        if (generation !== generationRef.current) return
+        taskKeys.fail(error, "createTask", issue.key)
+        invalidate()
+        toast.error(errorMessage(error))
       }
-      invalidate()
-      toast.success("Task added")
-      onClose()
-    } catch (error) {
-      toast.error(errorMessage(error))
     } finally {
+      busyRef.current = false
       setBusy(false)
     }
   }
@@ -521,9 +546,15 @@ function CreateTaskForm({
               id={textId}
               autoFocus
               value={batchText}
+              disabled={busy}
               placeholder={"- Audit schema and add migration\n- Implement API handler + validation\n- Add integration tests"}
               className="min-h-24 font-mono text-xs"
-              onChange={(event) => setBatchText(event.target.value)}
+              onChange={(event) => {
+                if (busyRef.current) return
+                const next = event.target.value
+                setBatchText(next)
+                if (!next.trim()) batchRetryRef.current = null
+              }}
               onKeyDown={(event) => {
                 if ((event.metaKey || event.ctrlKey) && event.key === "Enter") {
                   event.preventDefault()
@@ -551,7 +582,7 @@ function CreateTaskForm({
           variant="ghost"
           size="sm"
           disabled={busy}
-          onClick={onClose}
+          onClick={closeForm}
         >
           Cancel
         </Button>

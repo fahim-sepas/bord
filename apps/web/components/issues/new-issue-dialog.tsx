@@ -28,6 +28,7 @@ import { Switch } from "@/components/ui/switch"
 import { Textarea } from "@/components/ui/textarea"
 import { toast } from "@/components/ui/toast"
 import { errorMessage } from "@/lib/api"
+import { IdempotencyKeys } from "@/lib/idempotency"
 import { useCreateIssue, useKnownLabels, useProjects, useUsers } from "@/lib/queries"
 
 type Draft = {
@@ -70,6 +71,7 @@ export function NewIssueDialog({
   const { data: users = [] } = useUsers()
   const knownLabels = useKnownLabels()
   const create = useCreateIssue()
+  const [submissionKeys] = React.useState(() => new IdempotencyKeys())
   const [draft, setDraft] = React.useState<Draft>(() => initialDraft(defaults, null))
   const [createMore, setCreateMore] = React.useState(false)
   const titleRef = React.useRef<HTMLTextAreaElement>(null)
@@ -82,6 +84,11 @@ export function NewIssueDialog({
     setDraft((d) => ({ ...d, project: projects[0].id }))
   }
 
+  // New draft or explicit cancel: a later attempt is a new logical submission.
+  React.useEffect(() => {
+    submissionKeys.clear()
+  }, [submissionKeys, open])
+
   const set = <K extends keyof Draft>(key: K, value: Draft[K]) =>
     setDraft((d) => ({ ...d, [key]: value }))
 
@@ -89,29 +96,35 @@ export function NewIssueDialog({
 
   async function submit() {
     if (!canSubmit || !draft.project) return
+    const project = draft.project
+    const body = {
+      project,
+      title: draft.title.trim(),
+      description: draft.description,
+      state: draft.state,
+      priority: draft.priority,
+      assigneeUserId: draft.assigneeUserId,
+      labels: draft.labels,
+      dueDate: draft.dueDate,
+      estimate: draft.estimate,
+    }
+    const idempotencyKey = submissionKeys.key("createIssue", project, body)
     try {
-      const issue = await create.mutateAsync({
-        project: draft.project,
-        title: draft.title.trim(),
-        description: draft.description,
-        state: draft.state,
-        priority: draft.priority,
-        assigneeUserId: draft.assigneeUserId,
-        labels: draft.labels,
-        dueDate: draft.dueDate,
-        estimate: draft.estimate,
-      })
+      const issue = await create.mutateAsync({ body, idempotencyKey })
+      submissionKeys.reset("createIssue", project)
       toast.success(`Created ${issue.key}`, {
         description: issue.title,
         action: { label: "Open", onAction: () => router.push(`/issues/${issue.key}`) },
       })
       if (createMore) {
+        submissionKeys.clear()
         setDraft((d) => ({ ...d, title: "", description: "" }))
         titleRef.current?.focus()
       } else {
         onOpenChange(false)
       }
     } catch (error) {
+      submissionKeys.fail(error, "createIssue", project)
       toast.error("Couldn't create the issue", { description: errorMessage(error) })
     }
   }

@@ -66,6 +66,7 @@ import { buildAgentBrief } from "@/lib/agent-brief"
 import { api, errorMessage } from "@/lib/api"
 import { copyText } from "@/lib/clipboard"
 import { fullDateTime, timeAgo } from "@/lib/format"
+import { IdempotencyKeys } from "@/lib/idempotency"
 import {
   keys,
   useApproveTask,
@@ -895,6 +896,7 @@ function ReviewWorkbench({
   const [feedback, setFeedback] = React.useState("")
   const [createFollowUp, setCreateFollowUp] = React.useState(true)
   const [busy, setBusy] = React.useState(false)
+  const [submissionKeys] = React.useState(() => new IdempotencyKeys())
   const stateUpdatedRef = React.useRef(false)
   const commentPostedRef = React.useRef(false)
   const followUpCreatedRef = React.useRef(false)
@@ -934,20 +936,33 @@ function ReviewWorkbench({
     const body = feedback.trim()
     if (!body || busy) return
     setBusy(true)
+    const target = item.issue.key
+    let commentAttempted = false
+    let followUpAttempted = false
     try {
       if (!stateUpdatedRef.current) {
         await api.issues.update(item.issue.id, { state: "in_progress" })
         stateUpdatedRef.current = true
       }
       if (!commentPostedRef.current) {
-        await api.comments.create(item.issue.key, { body })
+        const input = { body }
+        const idempotencyKey = submissionKeys.key("createComment", target, input)
+        commentAttempted = true
+        await api.comments.create(target, input, { idempotencyKey })
         commentPostedRef.current = true
+        commentAttempted = false
+        submissionKeys.reset("createComment", target)
       }
       if (createFollowUp && !followUpCreatedRef.current) {
-        const followUpText = `Address review feedback:\n\n${body}`.slice(0, MAX_TASK_TEXT)
-        await api.tasks.create(item.issue.key, { text: followUpText })
+        const input = { text: `Address review feedback:\n\n${body}`.slice(0, MAX_TASK_TEXT) }
+        const idempotencyKey = submissionKeys.key("createTask", target, input)
+        followUpAttempted = true
+        await api.tasks.create(target, input, { idempotencyKey })
         followUpCreatedRef.current = true
+        followUpAttempted = false
+        submissionKeys.reset("createTask", target)
       }
+      submissionKeys.clear()
       toast.success(
         createFollowUp
           ? `Sent ${item.issue.key} back with a follow-up task`
@@ -956,6 +971,8 @@ function ReviewWorkbench({
       invalidate()
       onResolved()
     } catch (error) {
+      if (commentAttempted) submissionKeys.fail(error, "createComment", target)
+      if (followUpAttempted) submissionKeys.fail(error, "createTask", target)
       toast.error("Couldn't send feedback", { description: errorMessage(error) })
     } finally {
       setBusy(false)
@@ -1027,7 +1044,10 @@ function ReviewWorkbench({
               type="button"
               variant="ghost"
               size="sm"
-              onClick={() => setRequestingChanges(false)}
+              onClick={() => {
+                submissionKeys.clear()
+                setRequestingChanges(false)
+              }}
             >
               Back
             </Button>
@@ -1053,7 +1073,10 @@ function ReviewWorkbench({
             variant="outline"
             size="sm"
             disabled={busy}
-            onClick={() => setRequestingChanges(true)}
+            onClick={() => {
+              submissionKeys.clear()
+              setRequestingChanges(true)
+            }}
           >
             Request changes
           </Button>

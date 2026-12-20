@@ -23,6 +23,7 @@ import * as React from "react"
 
 import { api, isApiError } from "@/lib/api"
 import { filterToQuery, type IssueFilter } from "@/lib/filters"
+import { IdempotencyKeys } from "@/lib/idempotency"
 
 export const keys = {
   authConfig: ["auth-config"] as const,
@@ -331,7 +332,13 @@ type MoveVars = {
 export function useCreateIssue() {
   const client = useQueryClient()
   return useMutation({
-    mutationFn: (body: RouteBody<"createIssue">) => api.issues.create(body),
+    mutationFn: ({
+      body,
+      idempotencyKey,
+    }: {
+      body: RouteBody<"createIssue">
+      idempotencyKey?: string
+    }) => api.issues.create(body, idempotencyKey ? { idempotencyKey } : undefined),
     onSuccess: () => client.invalidateQueries({ queryKey: keys.issuesAll }),
   })
 }
@@ -469,9 +476,19 @@ export function useArchiveIssue() {
 
 export function useCreateComment(issueRef: string) {
   const client = useQueryClient()
+  const [submissionKeys] = React.useState(() => new IdempotencyKeys())
   return useMutation({
-    mutationFn: (body: string) => api.comments.create(issueRef, { body }),
-    onSuccess: () => client.invalidateQueries({ queryKey: keys.timeline(issueRef) }),
+    mutationFn: (body: string) => {
+      const idempotencyKey = submissionKeys.key("createComment", issueRef, { body })
+      return api.comments.create(issueRef, { body }, { idempotencyKey })
+    },
+    onSuccess: () => {
+      submissionKeys.reset("createComment", issueRef)
+      return client.invalidateQueries({ queryKey: keys.timeline(issueRef) })
+    },
+    onError: (error) => {
+      submissionKeys.fail(error, "createComment", issueRef)
+    },
   })
 }
 
