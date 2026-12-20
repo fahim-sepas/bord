@@ -250,6 +250,10 @@ export const issueRelations = bord.table(
   },
   (t) => [
     uniqueIndex("issue_relations_unique").on(t.type, t.fromIssueId, t.toIssueId),
+    // blocks/relates_to are unordered pairs; duplicate_of stays directional.
+    uniqueIndex("issue_relations_unordered")
+      .on(t.type, sql`least(${t.fromIssueId}, ${t.toIssueId})`, sql`greatest(${t.fromIssueId}, ${t.toIssueId})`)
+      .where(sql`${t.type} in ('blocks', 'relates_to')`),
     index("issue_relations_to").on(t.toIssueId),
     check("issue_relations_not_self", sql`${t.fromIssueId} <> ${t.toIssueId}`),
   ]

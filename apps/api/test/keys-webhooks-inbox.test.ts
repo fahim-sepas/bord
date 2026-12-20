@@ -1,5 +1,6 @@
-import { eventLog, inboxItems, projects } from "@bord/db"
-import { desc, eq, inArray } from "drizzle-orm"
+import { readFile } from "node:fs/promises"
+import { eventLog, inboxItems, projects, tasks } from "@bord/db"
+import { desc, eq, inArray, sql, TransactionRollbackError } from "drizzle-orm"
 import { afterAll, beforeAll, describe, expect, it } from "vitest"
 import { startApi, type TestApi } from "./harness.ts"
 
@@ -171,5 +172,74 @@ describe("inbox", () => {
     expect(await agent.inbox.markRead({ ids: [item!.id] })).toEqual({ updated: 1 })
     const [row] = await api.db.select().from(inboxItems).where(eq(inboxItems.id, item!.id))
     expect(row!.readAt).not.toBeNull()
+  })
+
+  it("migration skips legacy needs_input cleanup while import is pending, then clears only stale legacy notices", async () => {
+    const migration = await readFile(
+      new URL("../../../packages/db/drizzle/0009_relation_unordered_inbox_cleanup.sql", import.meta.url),
+      "utf8"
+    )
+    const cleanup = migration
+      .split("--> statement-breakpoint")
+      .map((part) => part.trim())
+      .find((part) => part.includes('UPDATE "bord"."inbox_items"'))
+    expect(cleanup).toBeDefined()
+
+    const stale = await api.as(ronin).issues.create({ project: "KEYS", title: "Stale legacy input" })
+    const pending = await api.as(ronin).issues.create({ project: "KEYS", title: "Pending legacy input" })
+    const ambiguousRequest = await api.as(ronin).issues.create({ project: "KEYS", title: "Ambiguous request kind" })
+    const ambiguousTask = await api.as(ronin).issues.create({ project: "KEYS", title: "Ambiguous task id" })
+    const modern = await api.as(ronin).issues.create({ project: "KEYS", title: "Modern input" })
+    const otherKind = await api.as(ronin).issues.create({ project: "KEYS", title: "Other inbox kind" })
+    const alreadyRead = await api.as(ronin).issues.create({ project: "KEYS", title: "Already read input" })
+    const originalReadAt = new Date("2026-11-01T12:00:00Z")
+
+    const run = api.db.transaction(async (tx) => {
+      await tx.insert(tasks).values([
+        { issueId: stale.id, text: "finished task", state: "completed" },
+        { issueId: pending.id, text: "blocked task", state: "blocked" },
+      ])
+      const rows = await tx
+        .insert(inboxItems)
+        .values([
+          { userId: alice.id, kind: "needs_input", issueId: stale.id, summary: "stale legacy", taskId: null, requestKind: null },
+          { userId: alice.id, kind: "needs_input", issueId: pending.id, summary: "pending legacy", taskId: null, requestKind: null },
+          { userId: alice.id, kind: "needs_input", issueId: ambiguousRequest.id, summary: "null task with kind", taskId: null, requestKind: "question" },
+          { userId: alice.id, kind: "needs_input", issueId: ambiguousTask.id, summary: "task without kind", taskId: "task-1", requestKind: null },
+          { userId: alice.id, kind: "needs_input", issueId: modern.id, summary: "modern notice", taskId: "task-2", requestKind: "approval" },
+          { userId: alice.id, kind: "assigned", issueId: otherKind.id, summary: "other kind", taskId: null, requestKind: null },
+          { userId: alice.id, kind: "needs_input", issueId: alreadyRead.id, summary: "already read legacy", taskId: null, requestKind: null, readAt: originalReadAt },
+        ])
+        .returning()
+      await tx
+        .execute(sql`insert into bord.worker_cursors(name, position) values ('legacy-import', '0')
+          on conflict (name) do update set position = '0'`)
+      const readInserted = () =>
+        tx
+          .select()
+          .from(inboxItems)
+          .where(
+            inArray(
+              inboxItems.id,
+              rows.map((r) => r.id)
+            )
+          )
+      await tx.execute(sql.raw(cleanup!))
+      const duringImport = await readInserted()
+      expect(duringImport.find((r) => r.summary === "stale legacy")!.readAt).toBeNull()
+
+      await tx.execute(sql`update bord.worker_cursors set position = '1' where name = 'legacy-import'`)
+      await tx.execute(sql.raw(cleanup!))
+      const bySummary = new Map((await readInserted()).map((row) => [row.summary, row]))
+      expect(bySummary.get("stale legacy")!.readAt).not.toBeNull()
+      expect(bySummary.get("pending legacy")!.readAt).toBeNull()
+      expect(bySummary.get("null task with kind")!.readAt).toBeNull()
+      expect(bySummary.get("task without kind")!.readAt).toBeNull()
+      expect(bySummary.get("modern notice")!.readAt).toBeNull()
+      expect(bySummary.get("other kind")!.readAt).toBeNull()
+      expect(bySummary.get("already read legacy")!.readAt).toEqual(originalReadAt)
+      tx.rollback()
+    })
+    await expect(run).rejects.toBeInstanceOf(TransactionRollbackError)
   })
 })

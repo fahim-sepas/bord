@@ -1,7 +1,8 @@
+import { readFile } from "node:fs/promises"
 import type { BordEventData, Issue } from "@bord/contracts"
-import { eventLog, type UserRow } from "@bord/db"
-import { and, eq } from "drizzle-orm"
-import { afterAll, beforeAll, describe, expect, it } from "vitest"
+import { eventLog, issueRelations, type UserRow } from "@bord/db"
+import { and, eq, or, sql, TransactionRollbackError } from "drizzle-orm"
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest"
 import { startApi, type TestApi } from "./harness.ts"
 
 let api: TestApi
@@ -98,5 +99,171 @@ describe("relations", () => {
     const dup = (await api.as(alice).relations.list(c.key)).items.find((r) => r.type === "duplicate_of")!
     await expect(bot.relations.remove(c.key, dup.id)).rejects.toMatchObject({ status: 404 })
     expect(await types(c)).toContain(`duplicate_of:${outside.key}`)
+  })
+
+  it("keeps duplicate_of directional rows independent of unordered pairs", async () => {
+    const x = await api.as(alice).issues.create({ project: "REL", title: "Dup X" })
+    const y = await api.as(alice).issues.create({ project: "REL", title: "Dup Y" })
+    const forward = await api.as(alice).relations.add(x.key, { type: "duplicate_of", issue: y.key })
+    const reverse = await api.as(alice).relations.add(y.key, { type: "duplicate_of", issue: x.key })
+    expect(forward).toMatchObject({ type: "duplicate_of", issue: { id: y.id } })
+    expect(reverse).toMatchObject({ type: "duplicate_of", issue: { id: x.id } })
+    const rows = await api.db
+      .select()
+      .from(issueRelations)
+      .where(
+        and(
+          eq(issueRelations.type, "duplicate_of"),
+          or(
+            and(eq(issueRelations.fromIssueId, x.id), eq(issueRelations.toIssueId, y.id)),
+            and(eq(issueRelations.fromIssueId, y.id), eq(issueRelations.toIssueId, x.id))
+          )
+        )
+      )
+    expect(rows.map((r) => [r.fromIssueId, r.toIssueId]).sort()).toEqual(
+      [
+        [x.id, y.id],
+        [y.id, x.id],
+      ].sort()
+    )
+  })
+
+  for (const type of ["blocks", "relates_to"] as const) {
+    it(`rejects opposite-direction ${type} races with one 201 and one 409 after both prechecks`, async () => {
+      const x = await api.as(alice).issues.create({ project: "REL", title: `Race ${type} X` })
+      const y = await api.as(alice).issues.create({ project: "REL", title: `Race ${type} Y` })
+      const duplicate = await api.as(alice).relations.add(x.key, { type: "duplicate_of", issue: y.key })
+
+      let acquired!: () => void
+      const locked = new Promise<void>((resolve) => (acquired = resolve))
+      let release!: () => void
+      const gate = new Promise<void>((resolve) => (release = resolve))
+      let holderPid = 0
+
+      const lock = api.db.transaction(async (tx) => {
+        const [row] = await tx.execute<{ pid: number }>(sql`select pg_backend_pid() as pid`)
+        holderPid = Number(row!.pid)
+        await tx.execute(sql`lock table bord.issue_relations in share mode`)
+        acquired()
+        await gate
+      })
+      await locked
+
+      const attempt = (from: Issue, to: Issue) =>
+        api
+          .as(alice)
+          .relations.add(from.key, { type, issue: to.key })
+          .then(
+            (value) => ({ ok: true as const, value }),
+            (error: unknown) => ({ ok: false as const, error })
+          )
+      const first = attempt(x, y)
+      const second = attempt(y, x)
+
+      try {
+        await vi.waitFor(
+          async () => {
+            const blocked = await api.db.execute<{ pid: number }>(sql`
+              select pid from pg_stat_activity
+              where datname = current_database()
+                and wait_event_type = 'Lock'
+                and ${holderPid} = any(pg_blocking_pids(pid))
+            `)
+            expect(blocked).toHaveLength(2)
+          },
+          { interval: 10, timeout: 3000 }
+        )
+      } finally {
+        release()
+        await lock
+      }
+
+      const results = await Promise.all([first, second])
+      expect(results.filter((r) => r.ok)).toHaveLength(1)
+      const failed = results.find((r) => !r.ok)
+      expect(failed).toBeDefined()
+      if (failed && !failed.ok) expect(failed.error).toMatchObject({ status: 409 })
+
+      const pairRows = await api.db
+        .select()
+        .from(issueRelations)
+        .where(
+          and(
+            eq(issueRelations.type, type),
+            or(
+              and(eq(issueRelations.fromIssueId, x.id), eq(issueRelations.toIssueId, y.id)),
+              and(eq(issueRelations.fromIssueId, y.id), eq(issueRelations.toIssueId, x.id))
+            )
+          )
+        )
+      expect(pairRows).toHaveLength(1)
+
+      const duplicateRows = await api.db
+        .select()
+        .from(issueRelations)
+        .where(
+          and(
+            eq(issueRelations.type, "duplicate_of"),
+            or(
+              and(eq(issueRelations.fromIssueId, x.id), eq(issueRelations.toIssueId, y.id)),
+              and(eq(issueRelations.fromIssueId, y.id), eq(issueRelations.toIssueId, x.id))
+            )
+          )
+        )
+      expect(duplicateRows).toHaveLength(1)
+      expect(duplicateRows[0]).toMatchObject({
+        id: duplicate.id,
+        type: "duplicate_of",
+        fromIssueId: x.id,
+        toIssueId: y.id,
+      })
+    })
+  }
+
+  it("migration guard reports conflicting unordered pairs without deleting them", async () => {
+    const migration = await readFile(
+      new URL("../../../packages/db/drizzle/0009_relation_unordered_inbox_cleanup.sql", import.meta.url),
+      "utf8"
+    )
+    const guard = migration
+      .split("--> statement-breakpoint")
+      .map((part) => part.trim())
+      .find((part) => part.includes("RAISE EXCEPTION 'Cannot add unordered relation index"))
+    expect(guard).toBeDefined()
+
+    const x = await api.as(alice).issues.create({ project: "REL", title: "Conflict X" })
+    const y = await api.as(alice).issues.create({ project: "REL", title: "Conflict Y" })
+    let caught: unknown
+    const run = api.db.transaction(async (tx) => {
+      await tx.execute(sql`drop index bord.issue_relations_unordered`)
+      await tx.insert(issueRelations).values([
+        { type: "relates_to", fromIssueId: x.id, toIssueId: y.id, createdByUserId: alice.id },
+        { type: "relates_to", fromIssueId: y.id, toIssueId: x.id, createdByUserId: alice.id },
+      ])
+      try {
+        await tx.transaction(async (savepoint) => {
+          await savepoint.execute(sql.raw(guard!))
+        })
+      } catch (error) {
+        caught = error
+      }
+      const rows = await tx
+        .select()
+        .from(issueRelations)
+        .where(
+          and(
+            eq(issueRelations.type, "relates_to"),
+            or(
+              and(eq(issueRelations.fromIssueId, x.id), eq(issueRelations.toIssueId, y.id)),
+              and(eq(issueRelations.fromIssueId, y.id), eq(issueRelations.toIssueId, x.id))
+            )
+          )
+        )
+      expect(rows).toHaveLength(2)
+      tx.rollback()
+    })
+    await expect(run).rejects.toBeInstanceOf(TransactionRollbackError)
+    const error = caught as { message?: string; cause?: { message?: string } } | undefined
+    expect(`${error?.cause?.message ?? ""} ${error?.message ?? ""}`).toMatch(/conflicting blocks\/relates_to pair/)
   })
 })
