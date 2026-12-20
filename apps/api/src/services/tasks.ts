@@ -42,6 +42,7 @@ import { applyDerivedStateIn, databaseNow, type DerivedTrigger, recordEvent } fr
 import { reserveCreate } from "./create-requests.ts"
 import { addHistory } from "./history.ts"
 import { findIssue } from "./issues.ts"
+import { decodeCursorRecord, isTimestampText } from "./page-cursor.ts"
 import { findProject } from "./projects.ts"
 
 const TASK_ID = /^[0-9]{1,30}$/
@@ -162,19 +163,35 @@ export async function listTasks(deps: Deps, actor: Actor, issueRef: string, quer
   const issue = await findIssueContext(deps.db, actor, issueRef)
   const now = await databaseNow(deps.db)
   const limit = query.limit ?? 50
-  const offset = decodeCursor(query.cursor)
+  const cursor = decodeTaskCursor(query.cursor, { kind: "tasks", issueId: issue.id })
   const state = sql`case when ${tasks.state} = 'claimed' and ${tasks.claimUntil} <= ${now.toISOString()}::timestamptz
     then 'ready' else ${tasks.state} end`
   const rows = await deps.db
-    .select()
+    .select({ task: tasks, createdAtText: sql<string>`${tasks.createdAt}::text` })
     .from(tasks)
-    .where(and(eq(tasks.issueId, issue.id), query.state?.length ? inArray(state, query.state) : undefined))
+    .where(
+      and(
+        eq(tasks.issueId, issue.id),
+        query.state?.length ? inArray(state, query.state) : undefined,
+        cursor
+          ? sql`(${tasks.createdAt}, ${tasks.id}::numeric) > (${cursor.createdAt}::timestamptz, ${cursor.taskId}::numeric)`
+          : undefined
+      )
+    )
     .orderBy(asc(tasks.createdAt), sql`${tasks.id}::numeric`)
     .limit(limit + 1)
-    .offset(offset)
+  const page = rows.slice(0, limit)
+  const last = page.at(-1)
   return {
-    items: await taskViews(deps.db, rows.slice(0, limit), now),
-    nextCursor: rows.length > limit ? encodeCursor(offset + limit) : null,
+    items: await taskViews(
+      deps.db,
+      page.map((row) => row.task),
+      now
+    ),
+    nextCursor:
+      rows.length > limit && last
+        ? encodeTaskCursor({ kind: "tasks", issueId: issue.id }, last.createdAtText, last.task.id)
+        : null,
   }
 }
 
@@ -220,13 +237,14 @@ export async function listPendingApprovals(deps: Deps, actor: Actor, query: Pars
       ? actor.projectScope
       : null
   const limit = query.limit ?? 50
-  const offset = decodeCursor(query.cursor)
+  const cursor = decodeTaskCursor(query.cursor, { kind: "approvals", projectId: scope })
   const now = await databaseNow(deps.db)
   const rows = await deps.db
     .select({
       task: tasks,
       issue: { id: issues.id, number: issues.number, title: issues.title },
       project: { id: projects.id, key: projects.key },
+      createdAtText: sql<string>`${tasks.createdAt}::text`,
     })
     .from(tasks)
     .innerJoin(issues, eq(tasks.issueId, issues.id))
@@ -237,19 +255,23 @@ export async function listPendingApprovals(deps: Deps, actor: Actor, query: Pars
         eq(tasks.state, "blocked"),
         eq(tasks.blockedKind, TASK_APPROVAL_KIND),
         isNull(issues.archivedAt),
-        isNull(projects.archivedAt)
+        isNull(projects.archivedAt),
+        cursor
+          ? sql`(${tasks.createdAt}, ${tasks.id}::numeric) > (${cursor.createdAt}::timestamptz, ${cursor.taskId}::numeric)`
+          : undefined
       )
     )
     .orderBy(asc(tasks.createdAt), sql`${tasks.id}::numeric`)
     .limit(limit + 1)
-    .offset(offset)
 
+  const page = rows.slice(0, limit)
+  const last = page.at(-1)
   const views = await taskViews(
     deps.db,
-    rows.map((row) => row.task),
+    page.map((row) => row.task),
     now
   )
-  const items = rows.map((row, index) => ({
+  const items = page.map((row, index) => ({
     task: views[index]!,
     issue: {
       id: row.issue.id,
@@ -261,8 +283,11 @@ export async function listPendingApprovals(deps: Deps, actor: Actor, query: Pars
   }))
 
   return {
-    items: items.slice(0, limit),
-    nextCursor: items.length > limit ? encodeCursor(offset + limit) : null,
+    items,
+    nextCursor:
+      rows.length > limit && last
+        ? encodeTaskCursor({ kind: "approvals", projectId: scope }, last.createdAtText, last.task.id)
+        : null,
   }
 }
 
@@ -952,15 +977,32 @@ export async function expireLeases(db: Db): Promise<number> {
 
 // ── small helpers ───────────────────────────────────────────────────────────
 
-function encodeCursor(offset: number) {
-  return Buffer.from(JSON.stringify({ o: offset })).toString("base64url")
+type TaskCursorScope = { kind: "tasks"; issueId: string } | { kind: "approvals"; projectId: string | null }
+type TaskCursor = { createdAt: string; taskId: string }
+
+function encodeTaskCursor(scope: TaskCursorScope, createdAt: string, taskId: string) {
+  const payload =
+    scope.kind === "tasks"
+      ? { v: 2, k: "tasks", issueId: scope.issueId, createdAt, taskId }
+      : { v: 2, k: "approvals", projectId: scope.projectId, createdAt, taskId }
+  return Buffer.from(JSON.stringify(payload)).toString("base64url")
 }
 
-function decodeCursor(cursor: string | undefined): number {
-  if (!cursor) return 0
-  try {
-    const { o } = JSON.parse(Buffer.from(cursor, "base64url").toString()) as { o: unknown }
-    if (typeof o === "number" && Number.isInteger(o) && o >= 0) return o
-  } catch {}
-  throw badRequest("invalid cursor")
+function decodeTaskCursor(cursor: string | undefined, scope: TaskCursorScope): TaskCursor | undefined {
+  if (!cursor) return undefined
+  const record = decodeCursorRecord(cursor)
+  const keys = scope.kind === "tasks" ? ["v", "k", "issueId", "createdAt", "taskId"] : ["v", "k", "projectId", "createdAt", "taskId"]
+  if (
+    Object.keys(record).length !== keys.length ||
+    !keys.every((key) => Object.hasOwn(record, key)) ||
+    record.v !== 2 ||
+    record.k !== scope.kind ||
+    (scope.kind === "tasks" ? record.issueId !== scope.issueId : record.projectId !== scope.projectId) ||
+    !isTimestampText(record.createdAt) ||
+    typeof record.taskId !== "string" ||
+    !TASK_ID.test(record.taskId)
+  ) {
+    throw badRequest("invalid cursor")
+  }
+  return { createdAt: record.createdAt, taskId: record.taskId }
 }

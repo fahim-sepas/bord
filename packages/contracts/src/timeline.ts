@@ -52,5 +52,8 @@ export const TimelineEntry = z.discriminatedUnion("kind", [
 ])
 export type TimelineEntry = z.infer<typeof TimelineEntry>
 
-export const TimelineQuery = PageQuery
+export const TimelineQuery = PageQuery.extend({
+  /** Page direction: `asc` oldest first (default), `desc` newest first. */
+  order: z.enum(["asc", "desc"]).optional(),
+})
 export type TimelineQuery = z.input<typeof TimelineQuery>

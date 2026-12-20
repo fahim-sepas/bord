@@ -223,7 +223,9 @@ export const issues = bord.table(
     index("issues_project_state").on(t.projectId, t.state),
     uniqueIndex("issues_project_rank").on(t.projectId, t.rank),
     index("issues_assignee").on(t.assigneeUserId),
-    index("issues_updated").on(t.updatedAt),
+    index("issues_updated").on(t.updatedAt, t.id),
+    index("issues_created").on(t.createdAt, t.id),
+    index("issues_rank").on(sql`${t.rank} collate "C"`, t.id),
     index("issues_labels").using("gin", t.labels),
     index("issues_search").using("gin", t.search),
     check("issues_estimate", sql`${t.estimate} is null or ${t.estimate} in (1, 2, 3, 5, 8)`),
@@ -297,7 +299,7 @@ export const inboxItems = bord.table(
     readAt: timestamp("read_at", { withTimezone: true }),
   },
   (t) => [
-    index("inbox_items_user_created").on(t.userId, t.createdAt),
+    index("inbox_items_user_created").on(t.userId, t.createdAt, t.sourceEventId, t.id),
     uniqueIndex("inbox_event_recipient").on(t.sourceEventId, t.userId, t.kind),
   ]
 )
@@ -436,7 +438,7 @@ export const tasks = bord.table(
       .on(t.claimUntil)
       .where(sql`${t.state} = 'claimed'`),
     index("tasks_approvals")
-      .on(t.createdAt, t.id)
+      .on(t.createdAt, sql`(${t.id}::numeric)`)
       .where(sql`${t.blockedKind} = 'approval'`),
     check("tasks_state", sql`${t.state} IN ('waiting','ready','claimed','blocked','completed','failed','canceled')`),
     check(
