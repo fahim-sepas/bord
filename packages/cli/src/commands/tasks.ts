@@ -100,9 +100,9 @@ function saveClaim(
     ctx.claims.set(taskId, claim)
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error)
-    ctx.err(
-      `warning: could not save the claim (${message}); pass --token ${claim.token} --epoch ${claim.epoch} to later commands`
-    )
+    const warning = `Task ${taskId} is claimed until ${claim.until}, but could not save the claim (${message}). Check BORD_CLAIMS_FILE.`
+    if (ctx.json) ctx.err(`warning: ${warning}`)
+    else throw new CliError(`${warning} Without the token, wait for expiry before reclaiming this task.`)
   }
 }
 

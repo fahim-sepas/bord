@@ -8,6 +8,7 @@ import {
   mkdirSync,
   readFileSync,
   renameSync,
+  rmSync,
   writeFileSync,
 } from "node:fs"
 import { homedir } from "node:os"
@@ -108,7 +109,12 @@ export function createClaimStore(options: ClaimStoreOptions): ClaimStore {
     writeFileSync(temporary, `${JSON.stringify(prune(data), null, 2)}\n`, {
       mode: 0o600,
     })
-    renameSync(temporary, file)
+    try {
+      renameSync(temporary, file)
+    } catch (error) {
+      rmSync(temporary, { force: true })
+      throw error
+    }
     try {
       chmodSync(file, 0o600)
     } catch {

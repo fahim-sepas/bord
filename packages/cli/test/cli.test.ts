@@ -333,6 +333,20 @@ describe("tasks", () => {
     until: LATER,
   }
 
+  it("keeps the token out of diagnostics when the claim store cannot be written", async () => {
+    const env = { BORD_CLAIMS_FILE: directory }
+    const args = ["tasks", "claim", "1843"]
+    const result = await run(() => json(claimed), args, { env })
+    expect(result.stderr).not.toContain(claimed.token)
+    expect(result.stderr).toContain("could not save the claim")
+    expect(result.stdout).not.toContain("claim saved")
+    expect(result.code).not.toBe(0)
+
+    const raw = await run(() => json(claimed), [...args, "--json"], { env })
+    expect(raw.stderr).not.toContain(claimed.token)
+    expect(JSON.parse(raw.stdout).token).toBe(claimed.token)
+  })
+
   it("saves the claim token and reuses it on complete", async () => {
     const env = { BORD_USER: undefined, BORD_AGENT_KEY: "bord_ak_test" }
 

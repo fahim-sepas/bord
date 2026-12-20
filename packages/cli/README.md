@@ -124,6 +124,10 @@ A claim token is a secret shown once by Bord. The CLI saves it in
 URL and actor. Follow-up commands reuse it automatically. If you move the token
 elsewhere, `--token`/`--epoch` are the manual fallback.
 
+If saving fails, the lease still exists on the server. Fix the store path and
+reclaim the same task after expiry if you have no token. Raw `--json` claim
+responses include the token, so keep that output out of logs.
+
 Blocking marks the issue **needs input** and adds an inbox item for its owner.
 A person answers it (the answer box on the issue page, or `bord tasks unblock
 --answer`), which posts the answer in the task's thread and unblocks it;
