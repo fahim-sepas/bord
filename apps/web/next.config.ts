@@ -9,9 +9,16 @@ const apiUrl = (process.env.BORD_API_URL ?? "http://localhost:4000").replace(
   ""
 )
 
+const standalone = process.env.BORD_STANDALONE === "1"
 const nextConfig: NextConfig = {
+  ...(standalone && {
+    output: "standalone",
+    outputFileTracingRoot: new URL("../..", import.meta.url).pathname,
+  }),
   transpilePackages: ["@bord/contracts", "@bord/sdk"],
   async rewrites() {
+    // In Compose only Caddy forwards API requests and sets the client IP.
+    if (standalone) return []
     return {
       beforeFiles: [
         { source: "/api/:path*", destination: `${apiUrl}/api/:path*` },

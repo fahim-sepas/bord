@@ -1,0 +1,145 @@
+x-check: &check
+  interval: 10s
+  timeout: 5s
+  retries: 6
+  start_period: 20s
+  start_interval: 2s
+
+x-service: &service
+  restart: unless-stopped
+  logging:
+    driver: local
+
+x-server: &server
+  image: ${COMPOSE_PROJECT_NAME}-server
+  pull_policy: never
+  init: true
+  environment: &database
+    DATABASE_URL: postgres://bord:${BORD_DB_PASSWORD:?run deploy/bord init}@postgres:5432/bord
+
+services:
+  postgres:
+    <<: *service
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_DB: bord
+      POSTGRES_PASSWORD: ${BORD_PG_PASSWORD:?}
+      BORD_DB_PASSWORD: ${BORD_DB_PASSWORD:?}
+    volumes:
+      - postgres:/var/lib/postgresql/data
+      - ./postgres.sql:/docker-entrypoint-initdb.d/bord.sql:ro
+    healthcheck:
+      <<: *check
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "bord", "-d", "bord"]
+
+  minio:
+    <<: *service
+    image: &minio minio/minio:RELEASE.2025-09-07T16-13-09Z
+    command: server /data
+    environment:
+      MINIO_BROWSER: "off"
+      MINIO_ROOT_USER: bordroot
+      MINIO_ROOT_PASSWORD: ${BORD_STORAGE_PASSWORD:?}
+    volumes:
+      - objects:/data
+    healthcheck:
+      <<: *check
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:9000/minio/health/ready"]
+
+  bucket:
+    image: *minio
+    depends_on:
+      minio: {condition: service_healthy}
+    environment:
+      MC_HOST_storage: http://bordroot:${BORD_STORAGE_PASSWORD:?}@minio:9000
+      READER_PASSWORD: ${BORD_READER_PASSWORD:?}
+    entrypoint: ["/bin/sh", "-ec"]
+    command:
+      - |
+        mc mb --ignore-existing storage/bord-board
+        mc admin user add storage bordreader "$$READER_PASSWORD"
+        mc admin policy attach storage readonly --user bordreader
+
+  migrate:
+    <<: *server
+    command: ["node", "packages/db/src/migrate.ts"]
+    depends_on:
+      postgres: {condition: service_healthy}
+
+  worker:
+    <<: [*server, *service]
+    command: ["node", "apps/worker/src/main.ts"]
+    environment:
+      <<: *database
+      BORD_WORKER_HEALTH_PORT: "4001"
+    depends_on:
+      migrate: {condition: service_completed_successfully}
+    healthcheck:
+      <<: *check
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:4001/healthz"]
+
+  api:
+    <<: [*server, *service]
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+      target: server
+    environment:
+      <<: *database
+      BORD_AUTH: better-auth
+      BETTER_AUTH_SECRET: ${BORD_SESSION_SECRET:?}
+      BETTER_AUTH_URL: ${BORD_ORIGIN:?}
+      BORD_AUTH_ALLOW_SIGNUP: ${BORD_SIGNUP:-false}
+      S3_ENDPOINT: http://minio:9000
+      S3_BUCKET: bord-board
+      S3_ACCESS_KEY_ID: bordreader
+      S3_SECRET_ACCESS_KEY: ${BORD_READER_PASSWORD:?}
+      S3_FORCE_PATH_STYLE: "true"
+    depends_on:
+      migrate: {condition: service_completed_successfully}
+      bucket: {condition: service_completed_successfully}
+      worker: {condition: service_healthy}
+    healthcheck:
+      <<: *check
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:4000/healthz"]
+
+  web:
+    <<: *service
+    init: true
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+      target: web
+    healthcheck:
+      <<: *check
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:3000/login"]
+
+  proxy:
+    <<: *service
+    image: caddy:2-alpine
+    environment:
+      SITE: ":80"
+    ports:
+      - "127.0.0.1:${BORD_LOCAL_PORT:-8080}:80"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - certificates:/data
+    depends_on:
+      api: {condition: service_healthy}
+      web: {condition: service_healthy}
+    healthcheck:
+      <<: *check
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8081/healthz"]
+
+  # Only invoked explicitly with compose run, with MinIO stopped.
+  archive:
+    profiles: [maintenance]
+    image: postgres:17-alpine
+    volumes:
+      - objects:/objects
+    entrypoint: ["/bin/sh", "-ec"]
+
+volumes:
+  postgres:
+  objects:
+  certificates:

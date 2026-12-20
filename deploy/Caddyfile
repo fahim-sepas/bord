@@ -1,0 +1,13 @@
+{$SITE} {
+	@backend path /api/* /healthz
+	reverse_proxy @backend api:4000 {
+		header_up X-Real-IP {remote_host}
+	}
+	reverse_proxy web:3000
+}
+
+# Local probe also works before a public certificate has been issued.
+http://:8081 {
+	bind 127.0.0.1
+	reverse_proxy /healthz api:4000
+}

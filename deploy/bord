@@ -1,0 +1,88 @@
+#!/bin/sh
+# Use a dedicated project and env file even when invoked from a dev checkout.
+set -eu
+umask 077
+here=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
+envfile=${BORD_ENV:-$here/.env.production}
+project=${BORD_PROJECT:-bord-vps}
+die() { echo "$*" >&2; exit 1; }
+case "$project" in bord-vps|bord-vps-*|bordtest-*) ;; *) die "Use a project named bord-vps or bord-vps-NAME." ;; esac
+action=${1:-help}
+if [ "$#" -gt 0 ]; then shift; fi
+
+if [ "$action" = init ]; then
+  [ ! -e "$envfile" ] || die "Already configured. Keeping $envfile unchanged."
+  [ "$#" -le 1 ] || die "Usage: deploy/bord init [domain]"
+  port=${BORD_LOCAL_PORT:-8080}
+  case "$port" in ''|*[!0-9]*|0*) die "Invalid port" ;; esac
+  [ "$port" -le 65535 ] || die "Invalid port"
+  origin=http://localhost:$port
+  if [ "$#" -eq 1 ]; then
+    case "$1" in *[!a-z0-9.-]*) die "Expected a lowercase domain" ;; esac
+    printf '%s\n' "$1" | grep -Eq '^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$' ||
+      die "Give a lowercase domain without protocol, path or port."
+    origin=https://$1
+  fi
+  tmp=$(mktemp "$envfile.XXXXXX")
+  trap 'rm -f "$tmp"' EXIT
+  {
+    echo "BORD_ORIGIN=$origin"
+    echo "BORD_LOCAL_PORT=$port"
+    echo "BORD_SIGNUP=false"
+    for name in PG_PASSWORD DB_PASSWORD STORAGE_PASSWORD READER_PASSWORD SESSION_SECRET; do
+      secret=$(openssl rand -hex 32)
+      echo "BORD_$name=$secret"
+    done
+  } > "$tmp"
+  ln "$tmp" "$envfile"
+  echo "Configured $origin in $envfile. Save a private backup and run deploy/bord up."
+  exit
+fi
+
+[ -f "$envfile" ] || die "Run deploy/bord init [domain] first."
+unset BORD_ORIGIN BORD_LOCAL_PORT BORD_SIGNUP BORD_PG_PASSWORD BORD_DB_PASSWORD \
+  BORD_STORAGE_PASSWORD BORD_READER_PASSWORD BORD_SESSION_SECRET COMPOSE_PROFILES
+compose() {
+  if grep -q '^BORD_ORIGIN=https://' "$envfile"; then
+    set -- -f "$here/https.yaml" "$@"
+  fi
+  docker compose --env-file "$envfile" -p "$project" -f "$here/compose.yaml" "$@"
+}
+case "$action" in
+  up)
+    compose build
+    # Keep old writers out of the migration window, including on retries.
+    compose stop proxy web api worker
+    compose up -d --wait --wait-timeout 180
+    ;;
+  admin)
+    [ "$#" = 2 ] || die "Usage: deploy/bord admin USERNAME EMAIL"
+    compose exec -T api node apps/api/src/user.ts --create-only --role admin --name "$1" --email "$2" -- "$1"
+    ;;
+  backup)
+    offline=false
+    if [ "${1:-}" = --offline ]; then offline=true; shift; fi
+    [ "$#" = 1 ] || die "Usage: deploy/bord backup [--offline] NEW_DIRECTORY"
+    mkdir -- "$1"
+    compose stop proxy web api worker minio
+    compose exec -T postgres pg_dump -Fc -U bord bord > "$1/bord.dump"
+    compose run --rm -T --no-deps archive 'tar -C /objects -czf - .' > "$1/objects.tar.gz"
+    cp "$envfile" "$1/.env.production"
+    touch "$1/complete"
+    if [ "$offline" = false ]; then compose up -d --wait --wait-timeout 180; fi
+    ;;
+  restore)
+    [ "$#" = 1 ] && [ -f "$1/complete" ] || die "Usage: deploy/bord restore BACKUP_DIRECTORY"
+    # Refuse any initialized target, even if its containers have been removed.
+    volumes=$(docker volume ls -q)
+    if printf '%s\n' "$volumes" | grep -Fx -e "${project}_postgres" -e "${project}_objects" >/dev/null; then
+      die "Restore requires a new project with empty storage."
+    fi
+    compose up -d --wait postgres
+    compose exec -T postgres pg_restore -U bord -d bord --no-owner --exit-on-error --single-transaction < "$1/bord.dump"
+    compose run --rm -T --no-deps archive 'tar -C /objects -xzf -' < "$1/objects.tar.gz"
+    echo "Restored. Run deploy/bord up."
+    ;;
+  compose) compose "$@" ;;
+  *) die "Usage: deploy/bord {init|up|admin|backup|restore|compose} ..." ;;
+esac

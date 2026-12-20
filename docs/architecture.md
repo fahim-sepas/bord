@@ -26,6 +26,8 @@ run under Node's native type stripping (no enums, no parameter properties, no na
 
 ## Running it
 
+For production see [the VPS deployment guide](deployment.md). Caddy routes API requests directly and serves the standalone Next.js build on the same origin. The commands below are for development.
+
 ```bash
 pnpm install
 cp .env.example .env

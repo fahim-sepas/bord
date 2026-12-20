@@ -1,0 +1,7 @@
+services:
+  proxy:
+    environment:
+      SITE: ${BORD_ORIGIN:?}
+    ports: !override
+      - "80:80"
+      - "443:443"

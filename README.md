@@ -8,7 +8,11 @@ for the product and [docs/architecture.md](docs/architecture.md) for how it's bu
 
 Upgrading an existing installation requires a write pause. Follow [the data migration guide](docs/board-import.md) before starting the new processes.
 
-## Quickstart
+## Deploy on a VPS
+
+Follow the [production Compose guide](docs/deployment.md) for a private install or a domain with automatic HTTPS. The stack includes the web app, API, worker, migrations, PostgreSQL 17, private attachment storage and backups.
+
+## Development quickstart
 
 Needs Node 24, pnpm 10 and Docker.
 
