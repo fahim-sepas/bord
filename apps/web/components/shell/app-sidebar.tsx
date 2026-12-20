@@ -65,7 +65,7 @@ import {
   useInbox,
   useMe,
   useProjects,
-  usePulse,
+  usePulseSummary,
   useSavedViews,
 } from "@/lib/queries"
 
@@ -106,13 +106,13 @@ export function AppSidebar() {
   const views = useSavedViews()
   const inbox = useInbox(true)
   const approvals = useApprovals()
-  const pulse = usePulse()
+  const pulse = usePulseSummary()
   const deleteView = useDeleteSavedView()
   const unread = inbox.data?.length ?? 0
   const unreadPartial = inbox.hasNextPage
   const pendingApprovals = approvals.data?.length ?? 0
   const approvalsPartial = approvals.hasNextPage
-  const focusCount = pulse.data?.attention.length ?? 0
+  const focusCount = pulse.data?.attentionCount ?? 0
   const activeLeases = pulse.data?.summary.activeLeases ?? 0
   const isAdmin = me?.user.role === "admin"
   const layout = search.get("layout")

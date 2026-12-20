@@ -70,6 +70,7 @@ export const keys = {
   approvals: ["approvals"] as const,
   pulseAll: ["pulse"] as const,
   pulse: (project?: string) => ["pulse", project ?? "all"] as const,
+  pulseSummary: (project?: string) => ["pulse", "summary", project ?? "all"] as const,
 }
 
 const PAGE_LIMIT = 200
@@ -579,6 +580,17 @@ export function useInvalidateIssue(issueRef: string) {
     void client.invalidateQueries({ queryKey: keys.approvals })
     void client.invalidateQueries({ queryKey: keys.pulseAll })
   }, [client, issueRef])
+}
+
+/** Lightweight pulse counts for the shell; the full pulse stays opt-in. */
+export function usePulseSummary(project?: string) {
+  return useQuery({
+    queryKey: keys.pulseSummary(project),
+    queryFn: ({ signal }) =>
+      api.pulse.summary(project ? { project } : {}, { signal }),
+    staleTime: 10_000,
+    refetchInterval: 30_000,
+  })
 }
 
 /** Single-roundtrip human-agent pulse: attention queue, active leases, ready queue, health. */
