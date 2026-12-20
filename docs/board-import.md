@@ -28,15 +28,29 @@ pnpm db:migrate
 node packages/db/src/import-board.ts --input "$snapshot" --dry-run
 ```
 
-Apply **all** migrations through 0008. Migration 0006 creates the native tables
+Apply **all** migrations through 0012. Migration 0006 creates the native tables
 and checks `public.board_messages`. Migration 0008 also checks `bord.board_messages`,
 the default location when the database role is `bord` and its schema exists.
 If both contain messages, stop and resolve the source schema before upgrading.
-Use the original role and search path for export. With legacy data present,
-the `legacy-import` cursor stays at `0` until import completes, blocking the new
-API, seed and worker. The old tables stay in place. A dry run rolls back data
-writes. PostgreSQL sequence values can
-still advance, leaving harmless gaps.
+Migration 0009 adds the partial unique index enforcing unordered `blocks` and
+`relates_to` pairs; if opposite-direction duplicate rows already exist, it fails
+with a conflict count instead of deleting them. Resolve those rows manually and
+re-run the migration. Its one-time cleanup of legacy unread `needs_input` notices
+skips completely while `legacy-import` is `0`, because `bord.tasks` is still empty
+before import. Use the original role and search path for export. With legacy data
+present, the `legacy-import` cursor stays at `0` until import completes, blocking
+the new API, seed and worker. The old tables stay in place. A dry run rolls back
+data writes. PostgreSQL sequence values can still advance, leaving harmless gaps.
+
+Migration 0010 builds pagination indexes. Migration 0011 backfills the last
+attributed task action and per-issue counters, then installs triggers to maintain
+the counters as tasks change. Migration 0012 adds a webhook claim token and a
+partial index for pending deliveries. Allow time for blocking index builds and
+the task backfill. Stop old workers before upgrading so they cannot settle a
+delivery after another worker takes over its claim. Start the matching API,
+worker and web versions after migration and import. Existing native installations
+only need migrations. Clients should restart list pagination after upgrading
+because old offset cursors are invalid.
 
 Review every export and dry-run warning before applying the import. Compare the
 exported counts with the source. Check unmapped channels, orphan tasks and deleted
@@ -54,8 +68,37 @@ node packages/db/src/import-board.ts --input "$snapshot" \
 
 The importer writes the collaboration rows and migration markers in one transaction.
 It reserves IDs above the imported range. It never inserts historical events into
-`event_log`, inbox items or webhook deliveries. The same snapshot is a no-op on
-retry. A different snapshot or existing native collaboration data stops the import.
+`event_log`, inbox items or webhook deliveries, and it does not modify existing
+`inbox_items` rows. The same snapshot is a no-op on retry. A different snapshot or
+existing native collaboration data stops the import.
+
+After import completes (`legacy-import` is `1`), repeat the migration's conservative
+legacy notice cleanup deliberately, since the migration skipped it during the
+in-progress upgrade. It only marks unambiguous legacy unread `needs_input` notices
+read (both `task_id` and `request_kind` null) on issues with no remaining blocked
+task; it preserves ambiguous, pending and modern notices, and still skips if
+`legacy-import` returns to `0`:
+
+```sql
+UPDATE bord.inbox_items AS i
+SET read_at = now()
+WHERE i.kind = 'needs_input'
+  AND i.read_at IS NULL
+  AND i.task_id IS NULL
+  AND i.request_kind IS NULL
+  AND NOT EXISTS (
+    SELECT 1
+    FROM bord.worker_cursors AS w
+    WHERE w.name = 'legacy-import'
+      AND w.position = '0'
+  )
+  AND NOT EXISTS (
+    SELECT 1
+    FROM bord.tasks AS t
+    WHERE t.issue_id = i.issue_id
+      AND t.state = 'blocked'
+  );
+```
 
 - Compare tasks, ordered dependencies, result notes, actor attribution, approvals,
   question replies and comment mentions. Check archived issues and sample old edits

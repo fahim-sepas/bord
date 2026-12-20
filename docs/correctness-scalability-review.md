@@ -1,6 +1,6 @@
 # Bord correctness and scalability review
 
-> Historical review of `829b30c`. Source locations refer to that revision. See the [current architecture](./architecture.md) for the implementation.
+> Historical review of `829b30c`. Source locations refer to that revision. See the [current architecture](./architecture.md) and [resolution of each finding, load measurements and recovery tests](./correctness-scalability-plan.md#original-review-coverage).
 
 Reviewed local `main` at `829b30c` on 2026-12-19, including the 11 commits ahead of origin/main. The review covers the API, Board integration, worker, PostgreSQL schema, and web data flows. The MVP (`docs/mvp-spec.md:3`) targets 2–20 people plus their agents. Even at that size, two concurrent requests or one interrupted write can cause lasting inconsistencies.
 

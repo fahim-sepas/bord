@@ -202,9 +202,30 @@ administrative events. The web app shares one SSE connection at `/api/v1/events`
 Activity from its own cursor on open, reconnect and issue events. PostgreSQL NOTIFY wakes
 readers. Persisted rows and fallback reads cover lost notifications.
 
+Each API pool shares a live event reader. It resolves actors once per batch
+and checks visibility per subscriber. A slow reader pauses when its queue
+fills and catches up from the event log. A reconnect can supply the last
+received event ID. Older replays use a separate filtered query so they cannot
+hold up current subscribers.
+
+List endpoints use keyset cursors. Preserve filters and sort order between
+requests. A mutable sort key can move across the cursor, so the web client
+deduplicates loaded rows and refreshes on changes. Issue history defaults to
+ascending order. The web client fetches descending pages and presents the
+loaded entries chronologically.
+
+PostgreSQL triggers maintain task counts in `bord.issue_task_counts`.
+The sidebar and collapsed agent dock share `GET /api/v1/pulse/summary`.
+It computes expired leases at statement time, even if the worker is offline.
+Full Pulse still computes the detailed queues and dependency graph on demand.
+Only attributed actions advance `tasks.last_actor_at`.
+
 The worker locks each consumer's cursor, applies a batch and advances its position atomically.
-Inbox and webhook enqueue operations have unique source keys. Deliveries can be retried,
-so webhook recipients should deduplicate. Project-scoped file downloads resolve metadata
+Inbox and webhook enqueue operations have unique source keys. Webhook workers
+claim due deliveries in rounds across hosts with `SKIP LOCKED`. A claim token
+prevents a late response from overwriting another worker's retry. Delivery is
+at least once, so receivers should deduplicate by `x-bord-delivery`.
+Project-scoped file downloads resolve metadata
 in PostgreSQL and stream bytes from the existing S3 bucket via `/api/v1/attachments/:attachment`.
 
 For an existing installation use [the migration guide](./board-import.md). Migration 0006
