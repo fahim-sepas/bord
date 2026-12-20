@@ -1,0 +1,2 @@
+ALTER TABLE "bord"."webhook_deliveries" ADD COLUMN "claim_token" uuid;--> statement-breakpoint
+CREATE INDEX "webhook_deliveries_hook_due" ON "bord"."webhook_deliveries" USING btree ("webhook_id","next_attempt_at","id") WHERE "bord"."webhook_deliveries"."status" = 'pending';

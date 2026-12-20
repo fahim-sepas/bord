@@ -85,6 +85,13 @@
       "when": 1797690027111,
       "tag": "0011_pulse_task_activity",
       "breakpoints": true
+    },
+    {
+      "idx": 12,
+      "version": "7",
+      "when": 1797690345811,
+      "tag": "0012_webhook_claims",
+      "breakpoints": true
     }
   ]
 }

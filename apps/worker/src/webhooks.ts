@@ -12,9 +12,10 @@
  * - `x-bord-signature-256: sha256=<hex HMAC-SHA256(secret, raw body)>`
  * - `x-bord-event: <type>`, `x-bord-delivery: <delivery id>`, `x-bord-attempt: <n>`
  */
-import { createHmac, timingSafeEqual } from "node:crypto"
-import { type Db, type EventLogRow, eventLog, type Tx, webhookDeliveries, webhooks } from "@bord/db"
-import { and, asc, eq, inArray, sql } from "drizzle-orm"
+import { createHmac, randomUUID, timingSafeEqual } from "node:crypto"
+import type { ActorRef } from "@bord/contracts"
+import { type Db, type EventLogRow, eventLog, type Tx, type WebhookRow, webhookDeliveries, webhooks } from "@bord/db"
+import { and, eq, inArray, sql } from "drizzle-orm"
 import {
   allowPrivateWebhookUrls,
   checkResolvedWebhookHost,
@@ -64,21 +65,454 @@ export async function enqueueDeliveries(tx: Tx, event: EventLogRow): Promise<num
 export type DeliveryOptions = {
   fetch?: typeof globalThis.fetch
   backoffMs?: number[]
+  /** Single deadline for one attempt, covering DNS, fetch, and response cancellation. */
   timeoutMs?: number
-  /** How many due deliveries one pass takes. */
+  /** Maximum attempts (deliveries claimed) in one pass. */
   batch?: number
+  /** Maximum in-flight delivery attempts in one pass (default 8). */
+  concurrency?: number
+  /** Maximum in-flight attempts per normalized destination host (default 2, capped at concurrency). */
+  perDestination?: number
   /** Allow delivering to loopback/private/link-local addresses (defaults to `BORD_WEBHOOK_ALLOW_PRIVATE=true` or when a custom `fetch` is passed). */
   allowPrivateUrls?: boolean
   /** Optional DNS lookup override (for tests). */
   lookup?: HostLookup
 }
 
+type DueCandidate = {
+  id: string
+  webhookId: string
+  url: string
+}
+
+type ClaimedDelivery = {
+  id: string
+  webhookId: string
+  eventId: number
+  attempts: number
+}
+
+type AttemptOutcome = {
+  attempts: number
+  responseStatus: number | null
+  error: string | null
+  blocked: boolean
+}
+
+type WaveConfig = {
+  batch: number
+  concurrency: number
+  perDestination: number
+  timeoutMs: number
+  backoff: number[]
+  maxAttempts: number
+  fetchFn: typeof globalThis.fetch
+  allowPrivate: boolean
+  lookup?: HostLookup
+}
+
+type WaveResult = {
+  candidates: number
+  claimed: number
+  delivered: number
+  failed: number
+  retried: number
+  stale: number
+}
+
+/** New waves are admitted only during this slice from the start of a pass. */
+const WAVE_ADMISSION_BUDGET_MS = 250
+
+const positiveInt = (value: number | undefined, fallback: number) => {
+  if (value === undefined) return fallback
+  const n = Math.floor(value)
+  return Number.isFinite(n) && n > 0 ? n : 1
+}
+
+/** Normalized destination shared by hooks on the same host (ports/paths collapse). */
+function destinationOfUrl(url: string, webhookId: string): string {
+  const parsed = checkWebhookUrl(url, { allowPrivateUrls: true })
+  return parsed.ok ? parsed.hostname : `invalid:${webhookId}`
+}
+
 /**
- * Attempts every delivery that's due, by the database clock. Each is first
- * pushed 10 minutes out (so a crash mid-request retries it later rather than
- * never), then settled.
+ * One ordered, bounded per-webhook read (using the partial pending index)
+ * rather than a window over every due row. The outer order still gives the
+ * oldest due candidate per destination to the fair picker. Each webhook's URL
+ * rides along so destination grouping does not fetch every hook's secret.
+ */
+async function selectDueCandidates(db: Db, perWebhookLimit: number): Promise<DueCandidate[]> {
+  const rows = await db.execute<DueCandidate>(sql`
+    select
+      d.id as "id",
+      w.id as "webhookId",
+      w.url as "url"
+    from bord.webhooks w
+    join lateral (
+      select
+        d.id,
+        d.next_attempt_at
+      from bord.webhook_deliveries d
+      where d.webhook_id = w.id
+        and d.status = 'pending'
+        and d.next_attempt_at <= now()
+      order by d.next_attempt_at asc, d.id asc
+      limit ${perWebhookLimit}
+    ) d on true
+    order by d.next_attempt_at asc, d.id asc
+  `)
+  return rows.map((row) => ({ id: row.id, webhookId: row.webhookId, url: row.url }))
+}
+
+/**
+ * Round-robin destinations by their oldest due candidate, taking at most one
+ * from each destination per round, at most `perDestination` per destination,
+ * and at most `limit` overall. Extra ordered candidates let the locking query
+ * skip rows another worker already locked without exceeding the host cap.
+ */
+function pickFairCandidates(
+  candidates: DueCandidate[],
+  limit: number,
+  perDestination: number
+): DueCandidate[] {
+  const queues = new Map<string, { candidate: DueCandidate; order: number }[]>()
+  candidates.forEach((candidate, order) => {
+    const destination = destinationOfUrl(candidate.url, candidate.webhookId)
+    const entry = { candidate, order }
+    const queue = queues.get(destination)
+    if (queue) queue.push(entry)
+    else queues.set(destination, [entry])
+  })
+
+  const chosen: DueCandidate[] = []
+  const chosenByDestination = new Map<string, number>()
+  while (chosen.length < limit) {
+    const heads: { destination: string; order: number }[] = []
+    for (const [destination, queue] of queues) {
+      if (!queue.length || (chosenByDestination.get(destination) ?? 0) >= perDestination) continue
+      heads.push({ destination, order: queue[0]!.order })
+    }
+    if (!heads.length) break
+    heads.sort((a, b) => a.order - b.order)
+    for (const head of heads) {
+      if (chosen.length >= limit) break
+      const next = queues.get(head.destination)!.shift()!
+      chosen.push(next.candidate)
+      chosenByDestination.set(head.destination, (chosenByDestination.get(head.destination) ?? 0) + 1)
+    }
+  }
+  return chosen
+}
+
+/**
+ * Re-apply the per-destination cap against the current hook URLs fetched for
+ * this wave, so a URL that changed after candidate selection cannot bypass
+ * the host limit.
+ */
+function capByCurrentDestination(
+  candidates: DueCandidate[],
+  hookUrlsById: Map<string, string>,
+  perDestination: number
+): DueCandidate[] {
+  const kept: DueCandidate[] = []
+  const counts = new Map<string, number>()
+  for (const candidate of candidates) {
+    const url = hookUrlsById.get(candidate.webhookId)
+    const destination = url !== undefined ? destinationOfUrl(url, candidate.webhookId) : `missing:${candidate.webhookId}`
+    const count = counts.get(destination) ?? 0
+    if (count >= perDestination) continue
+    counts.set(destination, count + 1)
+    kept.push(candidate)
+  }
+  return kept
+}
+
+/**
+ * Short claim transaction: lock still-pending, still-due rows in the fair
+ * candidate order with SKIP LOCKED (bounded extra candidates replace rows
+ * taken by another worker), lease up to `limit` for 10 minutes and stamp this
+ * wave's token. Network I/O happens after commit.
+ */
+async function claimDeliveries(
+  db: Db,
+  candidates: DueCandidate[],
+  limit: number
+): Promise<{ claimToken: string; deliveries: ClaimedDelivery[] }> {
+  const claimToken = randomUUID()
+  const deliveries = await db.transaction(async (tx): Promise<ClaimedDelivery[]> => {
+    const ids = candidates.map((candidate) => candidate.id)
+    const locked = await tx.execute<{ id: string }>(sql`
+      select d.id
+      from bord.webhook_deliveries d
+      where d.id = any(${sql.param(ids)}::uuid[])
+        and d.status = 'pending'
+        and d.next_attempt_at <= now()
+      order by array_position(${sql.param(ids)}::uuid[], d.id)
+      limit ${limit}
+      for update of d skip locked
+    `)
+    if (!locked.length) return []
+    const lockedIds = locked.map((row) => row.id)
+    const rows = await tx.execute<ClaimedDelivery>(sql`
+      update bord.webhook_deliveries
+      set next_attempt_at = now() + interval '10 minutes',
+          claim_token = ${claimToken}::uuid
+      where id = any(${sql.param(lockedIds)}::uuid[])
+      returning
+        id,
+        webhook_id as "webhookId",
+        event_id as "eventId",
+        attempts
+    `)
+    return rows.map((row) => ({
+      ...row,
+      eventId: Number(row.eventId),
+      attempts: Number(row.attempts),
+    }))
+  })
+  return { claimToken, deliveries }
+}
+
+/** One absolute deadline for DNS, fetch, and response cancellation. */
+async function withDeadline<T>(
+  timeoutMs: number,
+  work: (
+    signal: AbortSignal,
+    race: <U>(promise: Promise<U>) => Promise<U>,
+    expired: () => boolean
+  ) => Promise<T>
+): Promise<T> {
+  const controller = new AbortController()
+  const deadlineAt = Date.now() + timeoutMs
+  const deadlineError = new Error("webhook delivery timed out")
+  let timer: ReturnType<typeof setTimeout> | undefined
+  let timedOut = false
+  let rejectDeadline: (reason: Error) => void = () => {}
+  const deadline = new Promise<never>((_, reject) => {
+    rejectDeadline = reject
+  })
+  const expire = () => {
+    if (timedOut) return
+    timedOut = true
+    rejectDeadline(deadlineError)
+    controller.abort(deadlineError)
+  }
+  timer = setTimeout(expire, Math.max(0, timeoutMs))
+  const race = <U>(promise: Promise<U>): Promise<U> => Promise.race([promise, deadline])
+  const expired = () => {
+    if (timedOut) return true
+    if (Date.now() >= deadlineAt) {
+      expire()
+      return true
+    }
+    return false
+  }
+  try {
+    return await race(work(controller.signal, race, expired))
+  } finally {
+    if (timer !== undefined) clearTimeout(timer)
+    timer = undefined
+  }
+}
+
+async function performAttempt(
+  delivery: ClaimedDelivery,
+  hook: WebhookRow | undefined,
+  event: EventLogRow | undefined,
+  actors: Map<string, ActorRef>,
+  options: {
+    fetchFn: typeof globalThis.fetch
+    allowPrivate: boolean
+    lookup?: HostLookup
+    timeoutMs: number
+  }
+): Promise<AttemptOutcome> {
+  const attempts = delivery.attempts + 1
+  let responseStatus: number | null = null
+  let error: string | null = null
+  let blocked = false
+  if (!hook || !hook.active) error = "webhook is inactive"
+  else if (!event) error = "event no longer exists"
+  else {
+    const urlCheck = checkWebhookUrl(hook.url, { allowPrivateUrls: options.allowPrivate })
+    if (!urlCheck.ok) {
+      error = urlCheck.reason
+      blocked = true
+    } else {
+      const body = JSON.stringify(toBordEvent(event, actors))
+      try {
+        await withDeadline(options.timeoutMs, async (signal, race, expired) => {
+          const timeoutError = () => new Error("webhook delivery timed out")
+          if (!options.allowPrivate) {
+            const dnsCheck = await race(checkResolvedWebhookHost(urlCheck.hostname, options.lookup))
+            if (expired()) throw timeoutError()
+            if (!dnsCheck.ok) {
+              error = dnsCheck.reason
+              blocked = dnsCheck.blocked
+              return
+            }
+          }
+          if (expired()) throw timeoutError()
+          const response = await race(
+            Promise.resolve(
+              options.fetchFn(hook.url, {
+                method: "POST",
+                headers: {
+                  "content-type": "application/json",
+                  "user-agent": "bord-webhooks/0.0.1",
+                  "x-bord-event": event.type,
+                  "x-bord-delivery": delivery.id,
+                  "x-bord-attempt": String(attempts),
+                  [SIGNATURE_HEADER]: sign(hook.secret, body),
+                },
+                body,
+                signal,
+                redirect: "manual",
+              })
+            ).then((result) => {
+              if (signal.aborted) void result.body?.cancel().catch(() => {})
+              return result
+            })
+          )
+          responseStatus = response.status
+          if (response.body) await race(response.body.cancel().catch(() => {}))
+          if (expired()) throw timeoutError()
+          if (!response.ok) error = `answered ${response.status}`
+        })
+      } catch (e) {
+        error = e instanceof Error ? e.message : String(e)
+      }
+    }
+  }
+  return { attempts, responseStatus, error, blocked }
+}
+
+/**
+ * Fixed-size pool for one wave. Per-destination overlap is already bounded by
+ * the wave's claim cap, so no second concurrency map is needed. On a task
+ * error, stop pulling new tasks but await every in-flight settlement first.
+ */
+async function runBounded(tasks: (() => Promise<void>)[], concurrency: number): Promise<void> {
+  let next = 0
+  let firstError: unknown = null
+  const worker = async () => {
+    while (firstError === null) {
+      const index = next++
+      if (index >= tasks.length) return
+      try {
+        await tasks[index]!()
+      } catch (error) {
+        firstError ??= error
+        return
+      }
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(concurrency, tasks.length) }, () => worker()))
+  if (firstError !== null) throw firstError
+}
+
+/** One bounded, fair destination wave: select, claim, then settle outside locks. */
+async function deliverWave(db: Db, config: WaveConfig): Promise<WaveResult> {
+  const result: WaveResult = { candidates: 0, claimed: 0, delivered: 0, failed: 0, retried: 0, stale: 0 }
+  const poolLimit = config.batch * 3
+  const perWebhookLimit = Math.min(config.perDestination, poolLimit)
+  const candidates = await selectDueCandidates(db, perWebhookLimit)
+  result.candidates = candidates.length
+  if (!candidates.length) return result
+
+  const ordered = pickFairCandidates(candidates, poolLimit, config.perDestination)
+  if (!ordered.length) return result
+
+  const candidateHookIds = [...new Set(ordered.map((candidate) => candidate.webhookId))]
+  const hookUrlRows = await db
+    .select({ id: webhooks.id, url: webhooks.url })
+    .from(webhooks)
+    .where(inArray(webhooks.id, candidateHookIds))
+  const hookUrlsById = new Map(hookUrlRows.map((hook) => [hook.id, hook.url]))
+  const claimable = capByCurrentDestination(ordered, hookUrlsById, config.perDestination)
+  if (!claimable.length) return result
+
+  const { claimToken, deliveries } = await claimDeliveries(db, claimable, config.batch)
+  if (!deliveries.length) return result
+  result.claimed = deliveries.length
+
+  const hookIds = [...new Set(deliveries.map((delivery) => delivery.webhookId))]
+  const hookRows = await db.select().from(webhooks).where(inArray(webhooks.id, hookIds))
+  const hooksById = new Map<string, WebhookRow>(hookRows.map((hook) => [hook.id, hook]))
+
+  const claimedById = new Map(deliveries.map((delivery) => [delivery.id, delivery]))
+  const orderedDeliveries = claimable
+    .map((candidate) => claimedById.get(candidate.id))
+    .filter((delivery): delivery is ClaimedDelivery => delivery !== undefined)
+
+  const eventIds = [...new Set(orderedDeliveries.map((delivery) => delivery.eventId))]
+  const events = await db.select().from(eventLog).where(inArray(eventLog.id, eventIds))
+  const actors = await eventActors(db, events)
+  const eventsById = new Map(events.map((event) => [event.id, event]))
+
+  const tasks = orderedDeliveries.map((delivery) => async () => {
+    const hook = hooksById.get(delivery.webhookId)
+    const event = eventsById.get(delivery.eventId)
+    const outcome = await performAttempt(delivery, hook, event, actors, {
+      fetchFn: config.fetchFn,
+      allowPrivate: config.allowPrivate,
+      lookup: config.lookup,
+      timeoutMs: config.timeoutMs,
+    })
+    const done = outcome.error === null
+    const giveUp =
+      !done && (outcome.attempts >= config.maxAttempts || !hook || !hook.active || !event || outcome.blocked)
+    const retryDelayMs = config.backoff[outcome.attempts - 1] ?? 0
+    const status = done ? "delivered" : giveUp ? "failed" : "pending"
+    const deliveredAt = done ? sql`now()` : sql`null`
+    const nextAttemptAt =
+      done || giveUp ? sql`now()` : sql`now() + make_interval(secs => ${retryDelayMs / 1000})`
+    const settled = await db.execute<{ id: string }>(sql`
+      update bord.webhook_deliveries
+      set attempts = ${outcome.attempts},
+          last_attempt_at = now(),
+          response_status = ${outcome.responseStatus},
+          last_error = ${outcome.error},
+          status = ${status},
+          delivered_at = ${deliveredAt},
+          next_attempt_at = ${nextAttemptAt},
+          claim_token = null
+      where id = ${delivery.id}::uuid
+        and status = 'pending'
+        and claim_token = ${claimToken}::uuid
+      returning id
+    `)
+    if (!settled.length) {
+      result.stale++
+      return
+    }
+    if (done) result.delivered++
+    else if (giveUp) result.failed++
+    else result.retried++
+  })
+
+  await runBounded(tasks, config.concurrency)
+  return result
+}
+
+/**
+ * Attempts up to `batch` due deliveries by the database clock. Each wave
+ * claims at most `perDestination` per host, round-robin across destinations;
+ * further waves refill the remaining batch only while earlier waves succeeded
+ * promptly within a short pass budget. Selected rows are leased for 10 minutes
+ * with a fresh claim token in a short transaction, then delivered with bounded
+ * concurrency outside any lock. Each attempt has one deadline covering DNS,
+ * fetch, and response cancellation. Settles only update the row when its
+ * pending status and claim token still match; abandoned leases become due again
+ * after the database-clock lease.
  */
 export async function deliverDue(db: Db, options: DeliveryOptions = {}): Promise<{ delivered: number; failed: number; retried: number }> {
+  const tally = { delivered: 0, failed: 0, retried: 0 }
+  const batch = Math.floor(options.batch ?? 20)
+  if (!Number.isFinite(batch) || batch <= 0) return tally
+  const concurrency = positiveInt(options.concurrency, 8)
+  const perDestination = Math.min(concurrency, positiveInt(options.perDestination, 2))
+  const timeoutMs = options.timeoutMs ?? 10_000
   const fetchFn = options.fetch ?? globalThis.fetch
   const allowPrivate =
     options.allowPrivateUrls !== undefined
@@ -86,98 +520,37 @@ export async function deliverDue(db: Db, options: DeliveryOptions = {}): Promise
       : options.fetch !== undefined || allowPrivateWebhookUrls()
   const backoff = options.backoffMs ?? DEFAULT_BACKOFF_MS
   const maxAttempts = backoff.length + 1
-  const due = await db
-    .update(webhookDeliveries)
-    .set({ nextAttemptAt: sql`now() + interval '10 minutes'` })
-    .where(
-      inArray(
-        webhookDeliveries.id,
-        db
-          .select({ id: webhookDeliveries.id })
-          .from(webhookDeliveries)
-          .where(and(eq(webhookDeliveries.status, "pending"), sql`${webhookDeliveries.nextAttemptAt} <= now()`))
-          .orderBy(asc(webhookDeliveries.nextAttemptAt))
-          .limit(options.batch ?? 20)
-          .for("update", { skipLocked: true })
-      )
-    )
-    .returning()
-  const tally = { delivered: 0, failed: 0, retried: 0 }
-  if (!due.length) return tally
 
-  const hooks = new Map(
-    (await db.select().from(webhooks).where(inArray(webhooks.id, [...new Set(due.map((d) => d.webhookId))]))).map((w) => [w.id, w])
-  )
-  const events = await db.select().from(eventLog).where(inArray(eventLog.id, [...new Set(due.map((d) => d.eventId))]))
-  const actors = await eventActors(db, events)
-  const eventsById = new Map(events.map((e) => [e.id, e]))
+  const config: Omit<WaveConfig, "batch"> = {
+    concurrency,
+    perDestination,
+    timeoutMs,
+    backoff,
+    maxAttempts,
+    fetchFn,
+    allowPrivate,
+    lookup: options.lookup,
+  }
 
-  for (const delivery of due) {
-    const hook = hooks.get(delivery.webhookId)
-    const event = eventsById.get(delivery.eventId)
-    const attempts = delivery.attempts + 1
-    let responseStatus: number | null = null
-    let error: string | null = null
-    let blocked = false
-    if (!hook || !hook.active) error = "webhook is inactive"
-    else if (!event) error = "event no longer exists"
-    else {
-      const urlCheck = checkWebhookUrl(hook.url, { allowPrivateUrls: allowPrivate })
-      if (!urlCheck.ok) {
-        error = urlCheck.reason
-        blocked = true
-      } else {
-        const body = JSON.stringify(toBordEvent(event, actors))
-        try {
-          if (!allowPrivate) {
-            const dnsCheck = await checkResolvedWebhookHost(urlCheck.hostname, options.lookup)
-            if (!dnsCheck.ok) {
-              error = dnsCheck.reason
-              blocked = dnsCheck.blocked
-            }
-          }
-          if (error === null) {
-            const response = await fetchFn(hook.url, {
-              method: "POST",
-              headers: {
-                "content-type": "application/json",
-                "user-agent": "bord-webhooks/0.0.1",
-                "x-bord-event": event.type,
-                "x-bord-delivery": delivery.id,
-                "x-bord-attempt": String(attempts),
-                [SIGNATURE_HEADER]: sign(hook.secret, body),
-              },
-              body,
-              signal: AbortSignal.timeout(options.timeoutMs ?? 10_000),
-              redirect: "manual",
-            })
-            responseStatus = response.status
-            await response.body?.cancel().catch(() => {})
-            if (!response.ok) error = `answered ${response.status}`
-          }
-        } catch (e) {
-          error = e instanceof Error ? e.message : String(e)
-        }
-      }
+  const passStartedAt = Date.now()
+  let claimedTotal = 0
+  let firstAttempt = true
+  while (claimedTotal < batch) {
+    if (!firstAttempt && Date.now() - passStartedAt >= WAVE_ADMISSION_BUDGET_MS) break
+    const wave = await deliverWave(db, { ...config, batch: batch - claimedTotal })
+    firstAttempt = false
+    if (wave.claimed === 0) {
+      if (wave.candidates === 0) break
+      const elapsed = Date.now() - passStartedAt
+      if (elapsed >= WAVE_ADMISSION_BUDGET_MS) break
+      await new Promise((resolve) => setTimeout(resolve, Math.min(5, WAVE_ADMISSION_BUDGET_MS - elapsed)))
+      continue
     }
-    const done = error === null
-    const giveUp = !done && (attempts >= maxAttempts || !hook || !hook.active || !event || blocked)
-    const retryDelayMs = backoff[attempts - 1] ?? 0
-    await db
-      .update(webhookDeliveries)
-      .set({
-        attempts,
-        lastAttemptAt: sql`now()`,
-        responseStatus,
-        lastError: error,
-        status: done ? "delivered" : giveUp ? "failed" : "pending",
-        deliveredAt: done ? sql`now()` : null,
-        nextAttemptAt: done || giveUp ? sql`now()` : sql`now() + make_interval(secs => ${retryDelayMs / 1000})`,
-      })
-      .where(eq(webhookDeliveries.id, delivery.id))
-    if (done) tally.delivered++
-    else if (giveUp) tally.failed++
-    else tally.retried++
+    claimedTotal += wave.claimed
+    tally.delivered += wave.delivered
+    tally.failed += wave.failed
+    tally.retried += wave.retried
+    if (wave.stale > 0 || wave.delivered !== wave.claimed) break
   }
   return tally
 }

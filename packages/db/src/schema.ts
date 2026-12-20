@@ -369,6 +369,9 @@ export const webhookDeliveries = bord.table(
     /** `pending` (to try, at `next_attempt_at`), `delivered`, or `failed` (gave up). */
     status: text("status").notNull().default("pending"),
     attempts: integer("attempts").notNull().default(0),
+    /** Identifies the current delivery attempt's owner for stale-attempt protection. */
+    claimToken: uuid("claim_token"),
+    /** Retry/lease time: pending deliveries are due at this instant. */
     nextAttemptAt: timestamp("next_attempt_at", { withTimezone: true }).notNull().defaultNow(),
     lastAttemptAt: timestamp("last_attempt_at", { withTimezone: true }),
     /** HTTP status of the last attempt, null when it didn't get one. */
@@ -380,6 +383,9 @@ export const webhookDeliveries = bord.table(
   (t) => [
     uniqueIndex("webhook_deliveries_unique").on(t.webhookId, t.eventId),
     index("webhook_deliveries_due").on(t.status, t.nextAttemptAt),
+    index("webhook_deliveries_hook_due")
+      .on(t.webhookId, t.nextAttemptAt, t.id)
+      .where(sql`${t.status} = 'pending'`),
   ]
 )
 
