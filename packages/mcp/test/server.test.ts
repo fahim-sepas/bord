@@ -363,6 +363,26 @@ describe("bord MCP server", () => {
     expect(textOf(result)).toContain("Unblocked task 202 [ready]")
   })
 
+  it("guides agents to handle an answer that arrived before the wait", async () => {
+    const { fetch, calls } = router({
+      "/api/v1/tasks/202/block": () => json(task({ state: "blocked" })),
+      "/api/v1/tasks/202/wait": () =>
+        json({ task: task({ state: "ready" }), changed: true, reason: "state", replies: [], comments: [] }),
+    })
+    const { mcp } = await connect(fetch)
+    const blocked = await mcp.callTool({
+      name: "block_task_with_question",
+      arguments: { task: "202", question: "Which region?" },
+    })
+    expect(textOf(blocked)).toContain('while="blocked"')
+    const result = await mcp.callTool({
+      name: "wait_for_task",
+      arguments: { task: "202", while: "blocked" },
+    })
+    expect(calls[1]!.url.searchParams.get("while")).toBe("blocked")
+    expect(textOf(result)).toContain("Task 202 is now ready (was blocked).")
+  })
+
   it("waits for a task across calls until a person answers", async () => {
     const blocked = task({
       state: "blocked",
@@ -644,12 +664,13 @@ describe("bord MCP server", () => {
     }
     taskRow: (task: any, issueKey: string) => string
     answerBox: (task: any, issueKey: string) => string
+    attentionCard: (item: any) => string
     click: (dataset: Record<string, string>) => void
     posted: Array<any>
   }
 
   function loadApp(
-    view: "issue" | "tasks",
+    view: "issue" | "tasks" | "pulse",
     reply?: (message: any) => ToolReply | undefined
   ): AppHarness {
     const html = renderBordApp(view, "http://web.test")
@@ -725,7 +746,7 @@ describe("bord MCP server", () => {
     // Expose the closures these tests need, then run the normal app script.
     const instrumented = script.replace(
       /\}\)\(\)\s*$/,
-      "globalThis.__bord = { S, taskRow, answerBox }\n})()"
+      "globalThis.__bord = { S, taskRow, answerBox, attentionCard }\n})()"
     )
     vm.runInContext(instrumented, context)
     const api = (context as { __bord: any }).__bord
@@ -733,8 +754,12 @@ describe("bord MCP server", () => {
       S: api.S,
       taskRow: api.taskRow,
       answerBox: api.answerBox,
+      attentionCard: api.attentionCard,
       click: (dataset) => {
-        listeners.click?.({ target: { closest: () => ({ dataset }) } })
+        listeners.click?.({
+          preventDefault: () => {},
+          target: { closest: () => ({ dataset }) },
+        })
       },
       posted,
     }
@@ -746,6 +771,14 @@ describe("bord MCP server", () => {
     task({
       state: "blocked",
       blocked: { kind: "question", reason: "REST or GraphQL?" },
+      ...overrides,
+    })
+
+  const failedTask = (overrides: Record<string, unknown> = {}) =>
+    task({
+      state: "failed",
+      reason: "tests failed in CI",
+      needs: ["201"],
       ...overrides,
     })
 
@@ -855,5 +888,104 @@ describe("bord MCP server", () => {
     expect(app.answerBox(item.task, "API-12")).toContain('data-act="dismiss"')
     app.click({ act: "dismiss", task: "202" })
     expect(app.S.answered["202"]).toBeUndefined()
+  })
+
+  it("keeps failed task reopen person-only in Bord and never tells agents to create a replacement", async () => {
+    const { fetch, calls } = router({})
+    const { mcp } = await connect(fetch)
+
+    const { tools } = await mcp.listTools()
+    expect(tools.some((tool) => /reopen/i.test(tool.name))).toBe(false)
+    const byName = (name: string) =>
+      tools.find((tool) => tool.name === name)?.description ?? ""
+    expect(byName("fail_task")).toContain("person-only in-place reopen")
+    expect(byName("fail_task")).toContain("must not create a replacement")
+    expect(byName("fail_task")).toContain("claim that same task id")
+    expect(byName("create_task")).toContain("Never create a replacement task")
+
+    const { contents } = await mcp.readResource({
+      uri: "ui://bord/pulse.html",
+    })
+    const html =
+      (contents as Array<{ text?: string }>)[0]?.text ?? ""
+    expect(html).not.toMatch(/fresh task/i)
+    expect(html).not.toContain("Ask agent to retry")
+    expect(html).not.toMatch(/create the new task/i)
+    expect(calls).toHaveLength(0)
+  })
+
+  for (const view of ["issue", "tasks"] as const) {
+    it(`routes failed task recovery to in-place reopen in Bord (${view} view)`, async () => {
+      const app = loadApp(view, () => undefined)
+      const row = app.taskRow(failedTask(), "API-12")
+
+      expect(row).toContain("tests failed in CI")
+      expect(row).toContain('data-act="open" data-path="/focus"')
+      expect(row).toContain("Reopen in bord")
+      expect(row).toContain("same task in place")
+      expect(row).toContain("Only a person can reopen it")
+      expect(row).toContain("hand off task #202 to an agent to claim")
+      expect(row).not.toContain('data-act="msg"')
+      expect(row).not.toContain("Ask agent to retry")
+      expect(row).not.toContain("<textarea")
+
+      app.click({ act: "open", path: "/focus" })
+      expect(app.posted).toContainEqual(
+        expect.objectContaining({
+          jsonrpc: "2.0",
+          method: "ui/open-link",
+          params: { url: "http://web.test/focus" },
+        })
+      )
+      expect(app.posted.some((message) => message.method === "ui/message")).toBe(
+        false
+      )
+    })
+
+    it(`hands off the same reopened task ID for claim (${view} view)`, async () => {
+      const app = loadApp(view, () => undefined)
+      app.S.caps.message = true
+      const ready = app.taskRow(task({ id: "202", state: "ready" }), "API-12")
+
+      expect(ready).toContain('data-act="dispatch" data-task="202"')
+      expect(ready).toContain('data-issue="API-12"')
+
+      app.click({
+        act: "dispatch",
+        task: "202",
+        issue: "API-12",
+        title: "Do the work",
+      })
+      await flush()
+      const message = app.posted.find(
+        (posted) => posted.method === "ui/message"
+      )
+      const text = message?.params?.content?.[0]?.text ?? ""
+      expect(text).toContain("bord task 202")
+      expect(text).toContain("claim the task")
+      expect(text).not.toMatch(/create (a|the) (new|replacement) task/i)
+    })
+  }
+
+  it("routes failed pulse attention to in-place reopen in Bord, not an agent retry", async () => {
+    const app = loadApp("pulse", () => undefined)
+    const html = app.attentionCard({
+      id: "failed:202",
+      kind: "failed",
+      task: failedTask(),
+      issue: { key: "API-12", title: "Fix the thing" },
+      waitingSince: NOW,
+    })
+
+    expect(html).toContain("tests failed in CI")
+    expect(html).toContain('data-act="open" data-path="/focus"')
+    expect(html).toContain("Reopen in bord")
+    expect(html).toContain("same task in place")
+    expect(html).toContain("Only a person can reopen it")
+    expect(html).toContain("hand off task #202 to an agent to claim")
+    expect(html).not.toContain('data-act="msg"')
+    expect(html).not.toContain("Ask agent to retry")
+    expect(html).not.toContain("<textarea")
+    expect(html).not.toMatch(/fresh task/i)
   })
 })

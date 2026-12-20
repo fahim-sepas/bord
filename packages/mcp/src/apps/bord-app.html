@@ -495,21 +495,29 @@
   }
   const cap = (s) => { s = String(s).trim().replace(/[`"]/g, ""); return s.charAt(0).toUpperCase() + s.slice(1) }
 
-  // A message to the agent in this thread. Collapsed to one button until opened;
-  // `quick` sends without text (the box only adds optional guidance).
+  // A message to the agent in this thread. Collapsed to one button until opened.
   function messageBox(k, placeholder, button, hint, opts) {
     opts = opts || {}
     if (S.done[k]) return '<div class="done-note">' + ICON.check + esc(S.done[k]) + "</div>"
     if (!S.open["box:" + k]) {
       return '<div class="actions">' + (opts.lead || "") +
-        (opts.quick
-          ? '<button class="btn" data-act="msg" data-key="' + esc(k) + '"' + (S.busy[k] || !canMessage() ? " disabled" : "") + ">" + ICON.send + esc(S.busy[k] ? "Sending…" : button) + '</button><button class="btn ghost" data-act="toggle" data-open="box:' + esc(k) + '">Add guidance…</button>'
-          : '<button class="btn" data-act="toggle" data-open="box:' + esc(k) + '"' + (canMessage() ? "" : " disabled") + ">" + esc(button) + "…</button>") +
+        '<button class="btn" data-act="toggle" data-open="box:' + esc(k) + '"' + (canMessage() ? "" : " disabled") + ">" + esc(button) + "…</button>" +
         "</div>" + (S.errors[k] ? '<div class="err">' + esc(S.errors[k]) + "</div>" : "")
     }
     return '<textarea data-key="' + esc(k) + '" rows="2" placeholder="' + esc(placeholder) + '">' + esc(S.drafts[k] || "") + "</textarea>" +
       '<div class="actions"><button class="btn primary" data-act="msg" data-key="' + esc(k) + '"' + (S.busy[k] || !canMessage() ? " disabled" : "") + ">" + ICON.send + esc(S.busy[k] ? "Sending…" : button) + "</button>" +
       (hint ? '<span class="hint">' + esc(hint) + "</span>" : "") + "</div>" +
+      (S.errors[k] ? '<div class="err">' + esc(S.errors[k]) + "</div>" : "")
+  }
+
+  // Failed tasks are reopened in place by a person. Agent keys cannot reopen
+  // them, so send people to bord's Focus view instead of asking an agent to
+  // retry with another task (which would strand the original's dependents).
+  function failedTaskBox(task) {
+    const k = "reopen:" + task.id
+    return '<div class="hint">Retrying reopens this same task in place, keeping its dependencies, labels and assignee. Only a person can reopen it.</div>' +
+      '<div class="actions"><button class="btn primary" data-act="open" data-path="/focus">Reopen in bord ' + ICON.out + "</button>" +
+      '<span class="hint">Add optional guidance there, then hand off task #' + esc(task.id) + " to an agent to claim.</span></div>" +
       (S.errors[k] ? '<div class="err">' + esc(S.errors[k]) + "</div>" : "")
   }
 
@@ -583,8 +591,7 @@
           { lead: '<button class="btn" data-act="open" data-path="/issues/' + esc(a.issue.key) + '">Accept in bord ' + ICON.out + "</button>" })
     } else if (a.kind === "failed" && t) {
       body = '<div class="quote" style="--c:var(' + c + ')">' + esc(t.reason || "No reason given.") + "</div>" +
-        '<div class="hint">' + esc(taskTitle(t.text)) + "</div>" +
-        messageBox("retry:" + t.id, "Guidance for the retry (optional)…", "Ask agent to retry", "", { quick: true })
+        '<div class="hint">' + esc(taskTitle(t.text)) + "</div>" + failedTaskBox(t)
     }
     return '<article class="card kind" style="--c:var(' + c + ')"><div class="card-b">' +
       '<div class="row nw"><span class="pill" style="--c:var(' + c + ')">' + label + '</span><span class="key" data-act="open" data-path="/issues/' + esc(a.issue.key) + '">' + esc(a.issue.key) + '</span><span class="title">' + esc(a.issue.title) + "</span>" +
@@ -659,7 +666,7 @@
     else if (t.state === "blocked" && t.blocked) extra = '<div class="quote" style="--c:var(--k-question)">' + inlineMd(t.blocked.reason) + "</div>" + answerBox(t, issueKey)
     else if (t.state === "claimed") extra = leaseRow(t)
     else if (t.state === "completed" && t.result) extra = '<details' + (S.open["res:" + t.id] ? " open" : "") + ' data-open="res:' + esc(t.id) + '"><summary>Proof</summary><pre class="proof">' + esc(t.result) + "</pre></details>"
-    else if (t.state === "failed") extra = '<div class="quote" style="--c:var(--s-failed)">' + esc(t.reason || "No reason given.") + "</div>" + messageBox("retry:" + t.id, "Guidance for the retry (optional)…", "Ask agent to retry", "", { quick: true })
+    else if (t.state === "failed") extra = '<div class="quote" style="--c:var(--s-failed)">' + esc(t.reason || "No reason given.") + "</div>" + failedTaskBox(t)
     else if (t.state === "ready") {
       const k = "dispatch:" + t.id
       extra = '<div class="actions">' + (S.done[k] ? '<span class="done-note">' + ICON.check + "Handed to the agent</span>" :
@@ -843,14 +850,10 @@
         const k = d.key
         const text = (S.drafts[k] || "").trim()
         const [kind, id] = k.split(":")
-        let message = ""
-        if (kind === "changes") {
-          if (!text) { S.errors[k] = "Say what should change."; render(); return }
-          message = "Changes requested on bord issue " + id + ": " + text + "\nRead the issue and its completed task proofs, then create a follow-up task for this, claim it, and complete it with proof."
-        } else if (kind === "retry") {
-          message = "Retry failed bord task " + id + " in a fresh task on the same issue" + (text ? ", with this guidance: " + text : ".") + "\nRead the failure reason first, then create the new task, claim it, and complete it with proof."
-        }
-        act(k, () => sendMessage(message), kind === "changes" ? "Sent to the agent" : "Retry handed to the agent")
+        if (kind !== "changes") return
+        if (!text) { S.errors[k] = "Say what should change."; render(); return }
+        const message = "Changes requested on bord issue " + id + ": " + text + "\nRead the issue and its completed task proofs, then create a follow-up task for this, claim it, and complete it with proof."
+        act(k, () => sendMessage(message), "Sent to the agent")
         break
       }
     }

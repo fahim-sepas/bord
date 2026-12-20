@@ -42,8 +42,10 @@ Humans own issues; agents do tasks. Before acting on an issue, read it and its t
 Claim a task before working on it, renew its lease while you work, and complete it with a
 result note that contains proof (commit sha, test output, links). If requirements are
 ambiguous, block the task with a question for a human instead of guessing, then wait for the
-answer with wait_for_task.
-Agents cannot move an issue to done or canceled; task progress and merged merge requests do that.`
+answer with wait_for_task and while="blocked".
+Agents cannot move an issue to done or canceled; task progress and merged merge requests do that.
+If a task fails, a person reopens that same task in place in bord; agents cannot reopen tasks and
+must never create a replacement task for a failed one.`
 
 const ISSUE_STATES = [
   "backlog",
@@ -512,7 +514,7 @@ export function createBordMcpServer(options: BordMcpServerOptions): McpServer {
     {
       title: "Create a task on an issue",
       description:
-        "Break an issue into a task: markdown instructions for whoever claims it, with acceptance criteria. `needs` lists task ids that must complete first (dependencies). In gated projects an agent-created task starts held for human approval. Use create_task before claiming your own work when the issue has no suitable task.",
+        "Break an issue into a task: markdown instructions for whoever claims it, with acceptance criteria. `needs` lists task ids that must complete first (dependencies). In gated projects an agent-created task starts held for human approval. Use create_task before claiming your own work when the issue has no suitable task. Never create a replacement task for a failed task: a person reopens the original in place so its dependents, labels and assignee stay attached.",
       inputSchema: {
         issue: z.string().min(1).describe("Issue key (API-12) or id."),
         text: z
@@ -642,7 +644,7 @@ export function createBordMcpServer(options: BordMcpServerOptions): McpServer {
     {
       title: "Fail a task",
       description:
-        "Record that your claimed task could not be completed, with a concrete reason (what failed, the error, what you tried). Use block_task_with_question instead when you are waiting on a human decision.",
+        "Record that your claimed task could not be completed, with a concrete reason (what failed, the error, what you tried). Use block_task_with_question instead when you are waiting on a human decision. Retrying is a person-only in-place reopen of this same task with optional guidance; agents cannot reopen tasks and must not create a replacement. Ask a person to reopen the task in bord, then claim that same task id.",
       inputSchema: {
         task: z.string().min(1).describe("Task id."),
         epoch: z.number().int().nonnegative().describe("Claim epoch from claim_task."),
@@ -662,7 +664,7 @@ export function createBordMcpServer(options: BordMcpServerOptions): McpServer {
     {
       title: "Block a task with a question for a human",
       description:
-        "Ask the issue owner a specific blocking question: the issue shows 'needs input' and the owner is notified. Then call wait_for_task — do not guess on ambiguous requirements. When a person answers (the answer is posted in the task's thread and unblocks it), claim the task again (it's usually ready, not yours, after the answer) and continue. Include the claim epoch and token when you have claimed the task.",
+        "Ask the issue owner a specific blocking question: the issue shows 'needs input' and the owner is notified. Then call wait_for_task with while='blocked' so a quick answer returns immediately. When a person answers (the answer is posted in the task's thread and unblocks it), claim the task again (it's usually ready, not yours, after the answer) and continue. Include the claim epoch and token when you have claimed the task.",
       inputSchema: {
         task: z.string().min(1).describe("Task id."),
         question: z
@@ -685,7 +687,7 @@ export function createBordMcpServer(options: BordMcpServerOptions): McpServer {
     ({ task, ...body }) =>
       run(
         () => client.tasks.block(task, body),
-        (blocked) => `Blocked task ${blocked.id} with a question for a human.\n${renderTask(blocked)}`
+        (blocked) => `Blocked task ${blocked.id} with a question for a human. Call wait_for_task with while="blocked".\n${renderTask(blocked)}`
       )
   )
 
@@ -718,7 +720,7 @@ export function createBordMcpServer(options: BordMcpServerOptions): McpServer {
     {
       title: "Wait for a task to change (a human's answer)",
       description:
-        "Block until a task's state changes, instead of polling. Use it right after block_task_with_question: it returns when a person answers and unblocks the task, with the latest replies in the task's thread, where the answer is. Also returns when someone else replies in the task's thread or comments on its issue (an answer given without unblocking). Waits up to timeout_seconds (default 300; pass less if your client cuts tool calls off sooner). If it returns at the timeout, call it again; don't start the work on a guess. An answered task is usually ready again rather than still yours: claim_task it before you go on.",
+        "Block until a task's state changes, instead of polling. After block_task_with_question, set while='blocked' even if the person may have already answered. Then it returns when a person answers and unblocks the task, with the latest replies in the task's thread, where the answer is. Also returns when someone else replies in the task's thread or comments on its issue (an answer given without unblocking). Waits up to timeout_seconds (default 300; pass less if your client cuts tool calls off sooner). If it returns at the timeout, call it again; don't start the work on a guess. An answered task is usually ready again rather than still yours: claim_task it before you go on.",
       inputSchema: {
         task: z.string().min(1).describe("Task id."),
         timeout_seconds: z

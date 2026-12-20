@@ -26,7 +26,10 @@ The tools follow bord's model: **humans own issues, agents do tasks**.
 - Read the owner's inbox.
 
 Agents cannot move an issue to `done` or `canceled`; task progress and merged merge requests
-do that. The server tells the agent this in the relevant tool descriptions.
+do that. They also cannot reopen a failed task or approve a gated one. Retrying a failed task is a
+person's in-place reopen in bord, with optional guidance posted as a reply; it keeps the task's
+ID, labels, assignee and dependencies. Agents must never create a replacement task for it. The
+server tells the agent these boundaries in the relevant tool descriptions.
 
 ## Configure
 
@@ -102,14 +105,14 @@ The server speaks MCP on **stdout**; logs go to stderr.
 | `comment_on_issue` | `comments.create` | Posts to the issue timeline. |
 | `get_timeline` | `timeline.get` | Comments, edits, task changes. |
 | `list_tasks` | `tasks.list` | Filter by state. |
-| `create_task` | `tasks.create` | `needs` dependencies; gated projects hold agent tasks for approval. |
-| `claim_task` | `tasks.claim` | Returns the lease and a secret claim token. |
+| `create_task` | `tasks.create` | `needs` dependencies; gated projects hold agent tasks for approval. Never a replacement for a failed task. |
+| `claim_task` | `tasks.claim` | Returns the lease and a secret claim token. Claim the same ID again after a person reopens it. |
 | `renew_task` | `tasks.renew` | Needs the claim's `epoch` + `token`. |
 | `release_task` | `tasks.release` | Back to `ready`. |
 | `complete_task` | `tasks.complete` | `result` is required: proof, not just "done". |
-| `fail_task` | `tasks.fail` | `reason` is required. |
+| `fail_task` | `tasks.fail` | `reason` is required. Retrying is a person-only in-place reopen; agents cannot reopen. |
 | `block_task_with_question` | `tasks.block` | Marks the issue "needs input" and notifies the owner. |
-| `wait_for_task` | `tasks.wait` | Blocks until the task's state changes (a person answered and unblocked it), up to `timeout_seconds` (default 300); returns the latest replies in its thread. |
+| `wait_for_task` | `tasks.wait` | After a question, pass `while="blocked"` so an answer that already arrived returns immediately. Waits up to `timeout_seconds` (default 300); returns the latest replies in its thread. |
 | `unblock_task` | `tasks.unblock` | Answers a blocked task (posted in its thread) and unblocks it. Usually a person's move. |
 | `list_inbox` | `inbox.list` | The owner's inbox (an agent reads its owner's). |
 | `get_pulse` | `pulse.get` | Highest-leverage ready tasks, active leases, and what waits on a person. |
@@ -126,8 +129,8 @@ it as an interactive card below the tool call; other hosts ignore the metadata a
 
 | Tool | View | What a person can do in it |
 | --- | --- | --- |
-| `get_pulse` | `ui://bord/pulse.html` | See the work waiting on them, ranked by how much it unblocks; answer an agent's question and unblock its task; ask the agent in the thread to retry a failed task, make requested changes, or pick up a ready task; watch live lease countdowns. |
-| `get_issue` | `ui://bord/issue.html` | The issue, task progress, a `needs` dependency graph, proofs, and the same answer / retry / hand-off actions per task. |
+| `get_pulse` | `ui://bord/pulse.html` | See the work waiting on them, ranked by how much it unblocks; answer an agent's question and unblock its task; open a failed task in bord to reopen it in place with optional guidance; ask the agent in the thread to make requested changes or pick up a ready task; watch live lease countdowns. |
+| `get_issue` | `ui://bord/issue.html` | The issue, task progress, a `needs` dependency graph, proofs, and the same answer / reopen-in-bord / hand-off actions per task. |
 | `list_tasks` | `ui://bord/tasks.html` | The task list and dependency graph without the issue body. |
 
 The views are one self-contained page ([`src/apps/bord-app.html`](src/apps/bord-app.html)): no
@@ -135,10 +138,12 @@ network access and no external assets. They reach bord only through the host: re
 re-call the read-only tools (the card refreshes itself every 20–30 s while it is on screen,
 and stops after 15 minutes without anyone touching it),
 and answering a question calls `unblock_task`, which the host confirms with the person
-first. Retry, request changes and hand-off post a message to the agent in the thread
-(`ui/message`) instead of writing to bord, because those are the agent's work.
-Approving a gated task and accepting an issue as done stay in the bord web app: an agent key
-cannot do either, so the card links there.
+first. Request changes and hand-off post a message to the agent in the thread
+(`ui/message`) instead of writing to bord, because those are the agent's work. Retrying a
+failed task opens bord's Focus view for a person to reopen the original task in place with
+optional guidance (an agent key cannot reopen); once reopened, hand off that same task ID to
+the agent to claim. Approving a gated task, reopening a failed task and accepting an issue as
+done stay in the bord web app: an agent key cannot do any of them, so the card links there.
 
 ## Errors
 
