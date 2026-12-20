@@ -21,7 +21,7 @@ import { loadConfig } from "./config.ts"
 import { ApiError } from "./http/errors.ts"
 import { createPerson, resetPassword, updatePerson } from "./services/people.ts"
 
-const USAGE = 'usage: pnpm user <username> [--name "Full Name"] [--email e] [--role admin|member] [--password-stdin]'
+const USAGE = 'usage: pnpm user <username> [--name "Full Name"] [--email e] [--role admin|member] [--password-stdin] [--create-only]'
 
 const { values, positionals } = parseArgs({
   allowPositionals: true,
@@ -29,6 +29,7 @@ const { values, positionals } = parseArgs({
     name: { type: "string" },
     email: { type: "string" },
     role: { type: "string" },
+    "create-only": { type: "boolean" },
     "password-stdin": { type: "boolean", default: false },
   },
 })
@@ -68,6 +69,7 @@ try {
     if (explicitPassword !== undefined) console.log(`password set for ${user.username}; their sessions were signed out`)
     else console.log(`password for ${user.username} (shown once): ${password}`)
   } else {
+    if (values["create-only"]) fail(`${username} already exists; no changes made`)
     const changes = {
       ...(values.name ? { displayName: values.name } : {}),
       ...(values.email ? { email: values.email.toLowerCase() } : {}),

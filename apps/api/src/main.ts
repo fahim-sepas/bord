@@ -1,5 +1,6 @@
 import { serve } from "@hono/node-server"
-import { createDb, requireNativeSchema } from "@bord/db"
+import { createDb, requireNativeSchema, users } from "@bord/db"
+import { and, eq, isNull } from "drizzle-orm"
 import { createApp } from "./app.ts"
 import { createAuthProvider } from "./auth/index.ts"
 import { loadConfig } from "./config.ts"
@@ -7,6 +8,15 @@ import { loadConfig } from "./config.ts"
 const config = loadConfig()
 const { db, close: closeDb } = createDb(config.databaseUrl)
 await requireNativeSchema(db)
+// Never let the first public visitor claim the admin role in production.
+if (process.env.NODE_ENV === "production" && config.betterAuth.allowSignUp) {
+  const [admin] = await db
+    .select({ id: users.id })
+    .from(users)
+    .where(and(eq(users.role, "admin"), isNull(users.deactivatedAt)))
+    .limit(1)
+  if (!admin) throw new Error("Disable signup and create an admin before enabling production registration.")
+}
 const auth = createAuthProvider(config, db)
 const app = createApp({ config, db, auth }, { log: true })
 

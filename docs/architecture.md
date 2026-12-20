@@ -105,13 +105,12 @@ interface AuthProvider {
   (`disableRefresh`: read-only); the web's `authClient.useSession()` in the app shell hits
   `get-session`, which slides the 30-day expiry and refreshes the cookie.
 - `x-bord-user` is rejected (401) so a dev habit can't fail open.
-- The first person to sign up on an empty install becomes `admin`; later ones are `member`.
+- The first person to sign up on an empty development install becomes `admin`. The production API requires an active admin before enabling registration.
   Sign-up is open in dev and closed in production unless `BORD_AUTH_ALLOW_SIGNUP=true`.
   **`pnpm user <username> [--name … --email … --role admin]`** creates a person or resets a
   password (random, printed once, or `--password-stdin`) and signs them out everywhere; it's how
   the first admin gets in on a closed install. After that, admins manage people in the web
   (**Settings → People**) or over the API (see "People and roles" below).
-  the first admin gets in on a closed install.
 - Usernames follow the contract's `Username` (`^[a-z][a-z0-9_-]{0,31}$`, lowercased first) and
   are immutable; better-auth's `/update-user` is disabled (profile edits will be our own route).
 - Hardening: better-auth's origin check on cookie requests to `/api/auth/*`; our
