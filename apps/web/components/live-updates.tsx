@@ -4,6 +4,7 @@ import { BordEventType, routes, type BordEvent, type Issue } from "@bord/contrac
 import { useQueryClient, type QueryClient } from "@tanstack/react-query"
 import * as React from "react"
 
+import { byId, selectFlattened, type CursorPages } from "@/lib/paging"
 import { keys } from "@/lib/queries"
 
 export type LiveStatus = "connecting" | "live" | "unavailable" | "offline"
@@ -28,8 +29,11 @@ function issueKeysFor(client: QueryClient, issueId: string): string[] {
       return refs
     }
   }
-  for (const [, list] of client.getQueriesData<Issue[]>({ queryKey: keys.issuesAll })) {
-    const found = list?.find((i) => i.id === issueId)
+  for (const [, data] of client.getQueriesData<CursorPages<Issue>>({
+    queryKey: keys.issuesAll,
+  })) {
+    if (!data) continue
+    const found = selectFlattened(data, byId).find((i) => i.id === issueId)
     if (found) {
       refs.push(found.key)
       return refs

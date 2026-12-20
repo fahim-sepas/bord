@@ -1,6 +1,7 @@
 "use client"
 
 import {
+  useInfiniteQuery,
   useMutation,
   useQuery,
   useQueryClient,
@@ -9,12 +10,15 @@ import {
 import type {
   ActivityPage,
   ActivityWho,
+  InboxItem,
   Issue,
   IssueListQuery,
   IssueState,
-  Page,
+  PendingApproval,
   Project,
   RouteBody,
+  Task,
+  TimelineEntry,
   UpdateIssue,
   User,
 } from "@bord/contracts"
@@ -28,6 +32,17 @@ import {
   moveIssueBody,
   provisionalRank,
 } from "@/lib/kanban-move"
+import {
+  approvalKey,
+  byId,
+  nextCursorParam,
+  selectChronological,
+  selectFlattened,
+  timelineKey,
+  writePagedItem,
+  type CursorPages,
+  type CursorParam,
+} from "@/lib/paging"
 
 export { compareRank, provisionalRank }
 
@@ -57,21 +72,16 @@ export const keys = {
   pulse: (project?: string) => ["pulse", project ?? "all"] as const,
 }
 
-/** Follows `nextCursor` so a small team's whole list fits one query. */
-async function fetchAll<T>(
-  load: (cursor: string | undefined) => Promise<Page<T>>,
-  maxPages = 10
-): Promise<T[]> {
-  const items: T[] = []
-  let cursor: string | undefined
-  for (let i = 0; i < maxPages; i++) {
-    const page = await load(cursor)
-    items.push(...page.items)
-    if (!page.nextCursor) break
-    cursor = page.nextCursor
-  }
-  return items
-}
+const PAGE_LIMIT = 200
+const FIRST_CURSOR: CursorParam = undefined
+
+const selectIssues = (data: CursorPages<Issue>) => selectFlattened(data, byId)
+const selectTasks = (data: CursorPages<Task>) => selectFlattened(data, byId)
+const selectTimeline = (data: CursorPages<TimelineEntry>) =>
+  selectChronological(data, timelineKey)
+const selectInbox = (data: CursorPages<InboxItem>) => selectFlattened(data, byId)
+const selectApprovals = (data: CursorPages<PendingApproval>) =>
+  selectFlattened(data, approvalKey)
 
 // ── identity, people, projects ─────────────────────────────────────────────
 
@@ -186,15 +196,24 @@ export function useResetUserPassword() {
 
 // ── issues ─────────────────────────────────────────────────────────────────
 
-export function useIssues(filter: IssueFilter) {
-  const query = filterToQuery(filter)
-  return useQuery({
+export function useIssues(filter: IssueFilter, sort?: IssueListQuery["sort"]) {
+  const query: IssueListQuery = {
+    ...filterToQuery(filter),
+    ...(sort ? { sort } : {}),
+  }
+  return useInfiniteQuery({
     queryKey: keys.issues(query),
-    queryFn: ({ signal }) =>
-      fetchAll((cursor) =>
-        api.issues.list({ ...query, cursor, limit: 200 }, { signal })
-      ),
-    placeholderData: (previous) => previous,
+    queryFn: ({ signal, pageParam }) =>
+      api.issues.list({ ...query, cursor: pageParam, limit: PAGE_LIMIT }, { signal }),
+    initialPageParam: FIRST_CURSOR,
+    getNextPageParam: nextCursorParam,
+    select: selectIssues,
+    placeholderData: (previous, previousQuery) => {
+      const previousParams = previousQuery?.queryKey[1] as IssueListQuery | undefined
+      return previousParams?.sort === sort && previousParams?.q === query.q
+        ? previous
+        : undefined
+    },
   })
 }
 
@@ -205,19 +224,28 @@ export function useIssue(ref: string) {
   })
 }
 
+function timelinePage(ref: string, cursor: CursorParam, signal: AbortSignal) {
+  return api.timeline.get(ref, { cursor, limit: PAGE_LIMIT, order: "desc" }, { signal })
+}
+
 export function useTimeline(ref: string) {
-  return useQuery({
+  return useInfiniteQuery({
     queryKey: keys.timeline(ref),
-    queryFn: ({ signal }) =>
-      fetchAll((cursor) => api.timeline.get(ref, { cursor, limit: 200 }, { signal })),
+    queryFn: ({ signal, pageParam }) => timelinePage(ref, pageParam, signal),
+    initialPageParam: FIRST_CURSOR,
+    getNextPageParam: nextCursorParam,
+    select: selectTimeline,
   })
 }
 
 export function useTasks(ref: string) {
-  return useQuery({
+  return useInfiniteQuery({
     queryKey: keys.tasks(ref),
-    queryFn: ({ signal }) =>
-      fetchAll((cursor) => api.tasks.list(ref, { cursor, limit: 200 }, { signal })),
+    queryFn: ({ signal, pageParam }) =>
+      api.tasks.list(ref, { cursor: pageParam, limit: PAGE_LIMIT }, { signal }),
+    initialPageParam: FIRST_CURSOR,
+    getNextPageParam: nextCursorParam,
+    select: selectTasks,
   })
 }
 
@@ -232,13 +260,21 @@ export function useRelations(ref: string) {
 export function writeIssueToCache(client: QueryClient, issue: Issue) {
   client.setQueryData(keys.issue(issue.key), issue)
   client.setQueryData(keys.issue(issue.id), issue)
-  client.setQueriesData<Issue[]>({ queryKey: keys.issuesAll }, (list) =>
-    list?.map((i) => (i.id === issue.id ? issue : i))
-  )
+  writePagedItem<Issue>(client, keys.issuesAll, (i) => i.id === issue.id, issue)
 }
 
 function patchIssueInCache(client: QueryClient, issue: Issue, patch: UpdateIssue) {
   writeIssueToCache(client, { ...issue, ...patch } as Issue)
+}
+
+/** Restore only the failed mutation's issue(s), keeping concurrent pages and edits to other issues. */
+function rollbackIssues(client: QueryClient, issues: Issue[]) {
+  for (const issue of issues) {
+    writeIssueToCache(client, issue)
+    void client.invalidateQueries({ queryKey: keys.issue(issue.key) })
+    void client.invalidateQueries({ queryKey: keys.issue(issue.id) })
+  }
+  void client.invalidateQueries({ queryKey: keys.issuesAll })
 }
 
 export function useUpdateIssue() {
@@ -248,14 +284,12 @@ export function useUpdateIssue() {
       api.issues.update(issue.id, patch),
     onMutate: async ({ issue, patch }) => {
       await client.cancelQueries({ queryKey: keys.issuesAll })
-      const snapshot = client.getQueriesData({ queryKey: keys.issuesAll })
       patchIssueInCache(client, issue, patch)
-      return { snapshot, issue }
+      return { issue }
     },
     onError: (_error, _vars, context) => {
       if (!context) return
-      for (const [key, data] of context.snapshot) client.setQueryData(key, data)
-      writeIssueToCache(client, context.issue)
+      rollbackIssues(client, [context.issue])
     },
     onSuccess: (issue) => writeIssueToCache(client, issue),
     onSettled: (_data, _error, { issue }) => {
@@ -280,15 +314,13 @@ export function useMoveIssue() {
     },
     onMutate: async ({ issue, state, after, before, known }) => {
       await client.cancelQueries({ queryKey: keys.issuesAll })
-      const snapshot = client.getQueriesData({ queryKey: keys.issuesAll })
       const rank = provisionalRank(issue, known, after, before) ?? issue.rank
       writeIssueToCache(client, { ...issue, rank, ...(state ? { state } : {}) })
-      return { snapshot, issue }
+      return { issue }
     },
     onError: (_error, _vars, context) => {
       if (!context) return
-      for (const [key, data] of context.snapshot) client.setQueryData(key, data)
-      writeIssueToCache(client, context.issue)
+      rollbackIssues(client, [context.issue])
     },
     onSuccess: (issue) => writeIssueToCache(client, issue),
     onSettled: (_data, _error, { issue, state }) => {
@@ -358,16 +390,19 @@ function prefetchIssueDetails(client: QueryClient, ref: string) {
         queryFn: ({ signal }) => api.issues.get(ref, { signal }),
         staleTime: 15_000,
       })
-      void client.prefetchQuery({
+      void client.prefetchInfiniteQuery({
         queryKey: keys.tasks(ref),
-        queryFn: ({ signal }) =>
-          fetchAll((cursor) => api.tasks.list(ref, { cursor, limit: 200 }, { signal })),
+        queryFn: ({ signal, pageParam }) =>
+          api.tasks.list(ref, { cursor: pageParam, limit: PAGE_LIMIT }, { signal }),
+        initialPageParam: FIRST_CURSOR,
+        getNextPageParam: nextCursorParam,
         staleTime: 10_000,
       })
-      void client.prefetchQuery({
+      void client.prefetchInfiniteQuery({
         queryKey: keys.timeline(ref),
-        queryFn: ({ signal }) =>
-          fetchAll((cursor) => api.timeline.get(ref, { cursor, limit: 200 }, { signal })),
+        queryFn: ({ signal, pageParam }) => timelinePage(ref, pageParam, signal),
+        initialPageParam: FIRST_CURSOR,
+        getNextPageParam: nextCursorParam,
         staleTime: 10_000,
       })
 }
@@ -389,9 +424,8 @@ export function useBulkUpdateIssues() {
     },
     onMutate: async ({ issues: targets, patch }) => {
       await client.cancelQueries({ queryKey: keys.issuesAll })
-      const snapshot = client.getQueriesData({ queryKey: keys.issuesAll })
       for (const issue of targets) patchIssueInCache(client, issue, patch)
-      return { snapshot }
+      return { issues: targets }
     },
     onSuccess: ({ succeeded, failed }) => {
       for (const issue of succeeded) writeIssueToCache(client, issue)
@@ -405,7 +439,7 @@ export function useBulkUpdateIssues() {
     },
     onError: (_error, _vars, context) => {
       if (!context) return
-      for (const [key, data] of context.snapshot) client.setQueryData(key, data)
+      rollbackIssues(client, context.issues)
     },
     onSettled: () => {
       void client.invalidateQueries({ queryKey: keys.issuesAll })
@@ -514,10 +548,13 @@ export function useDeleteSavedView() {
 // ── inbox ──────────────────────────────────────────────────────────────────
 
 export function useInbox(unread?: boolean) {
-  return useQuery({
+  return useInfiniteQuery({
     queryKey: keys.inbox(unread),
-    queryFn: async ({ signal }) =>
-      fetchAll((cursor) => api.inbox.list({ unread, cursor, limit: 200 }, { signal }), 3),
+    queryFn: ({ signal, pageParam }) =>
+      api.inbox.list({ unread, cursor: pageParam, limit: PAGE_LIMIT }, { signal }),
+    initialPageParam: FIRST_CURSOR,
+    getNextPageParam: nextCursorParam,
+    select: selectInbox,
   })
 }
 
@@ -557,10 +594,13 @@ export function usePulse(project?: string, enabled = true) {
 
 /** Tasks held by the approval gate across live projects (people only). */
 export function useApprovals(enabled = true) {
-  return useQuery({
+  return useInfiniteQuery({
     queryKey: keys.approvals,
-    queryFn: async ({ signal }) =>
-      fetchAll((cursor) => api.approvals.list({ cursor, limit: 200 }, { signal }), 5),
+    queryFn: ({ signal, pageParam }) =>
+      api.approvals.list({ cursor: pageParam, limit: PAGE_LIMIT }, { signal }),
+    initialPageParam: FIRST_CURSOR,
+    getNextPageParam: nextCursorParam,
+    select: selectApprovals,
     enabled,
   })
 }
@@ -605,8 +645,13 @@ export function useKnownLabels() {
   const client = useQueryClient()
   const collect = React.useCallback(() => {
     const labels = new Set<string>()
-    for (const [, list] of client.getQueriesData<Issue[]>({ queryKey: keys.issuesAll })) {
-      list?.forEach((issue) => issue.labels.forEach((l) => labels.add(l)))
+    for (const [, data] of client.getQueriesData<CursorPages<Issue>>({
+      queryKey: keys.issuesAll,
+    })) {
+      if (!data) continue
+      for (const issue of selectFlattened(data, byId)) {
+        issue.labels.forEach((l) => labels.add(l))
+      }
     }
     for (const [, issue] of client.getQueriesData<Issue>({ queryKey: ["issue"] })) {
       issue?.labels.forEach((l) => labels.add(l))

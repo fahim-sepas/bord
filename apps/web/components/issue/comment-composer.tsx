@@ -21,6 +21,7 @@ import { UserAvatar } from "@/components/common/actor"
 import { StateIcon } from "@/components/common/state-icon"
 import { Button } from "@/components/ui/button"
 import { Kbd } from "@/components/ui/kbd"
+import { byId, selectFlattened, type CursorPages } from "@/lib/paging"
 import { keys } from "@/lib/queries"
 
 type SlashTemplate = {
@@ -103,8 +104,11 @@ export function MentionTextarea({
 
   const collectIssues = React.useCallback(() => {
     const map = new Map<string, Issue>()
-    for (const [, list] of client.getQueriesData<Issue[]>({ queryKey: keys.issuesAll })) {
-      for (const issue of list ?? []) map.set(issue.key, issue)
+    for (const [, data] of client.getQueriesData<CursorPages<Issue>>({
+      queryKey: keys.issuesAll,
+    })) {
+      if (!data) continue
+      for (const issue of selectFlattened(data, byId)) map.set(issue.key, issue)
     }
     return map
   }, [client])

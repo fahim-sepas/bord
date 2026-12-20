@@ -18,6 +18,7 @@ import * as React from "react"
 import { ActorAvatar, ActorName } from "@/components/common/actor"
 import { LeaseMeter } from "@/components/common/lease-meter"
 import { Markdown } from "@/components/common/markdown"
+import { Continuation } from "@/components/common/continuation"
 import { QueryError } from "@/components/common/not-available"
 import {
   parsePlanEntries,
@@ -68,6 +69,7 @@ import { Textarea } from "@/components/ui/textarea"
 import { toast } from "@/components/ui/toast"
 import { api, errorMessage } from "@/lib/api"
 import { timeAgo } from "@/lib/format"
+import { continuationOf, countWithMore } from "@/lib/pagination"
 import { IdempotencyKeys } from "@/lib/idempotency"
 import { isTaskOpen, TASK_STATE_LABEL, TASK_STATE_TONE } from "@/lib/meta"
 import { useInvalidateIssue, useMe, useTasks } from "@/lib/queries"
@@ -165,6 +167,8 @@ function TasksPanel({ issue }: { issue: Issue }) {
   const [showClosed, setShowClosed] = React.useState(false)
   const headingId = React.useId()
 
+  const tasksPage = continuationOf(tasksQuery)
+  const hasNextPage = tasksPage.hasNextPage
   const tasks = tasksQuery.data ?? []
   const sorted = [...tasks].sort(byRank)
   const openTasks = sorted.filter((task) => isTaskOpen(task.state))
@@ -185,14 +189,26 @@ function TasksPanel({ issue }: { issue: Issue }) {
           Tasks
         </h2>
         {tasksQuery.data ? (
-          <span className="text-[0.6875rem] text-muted-foreground tabular-nums">
-            {completed}/{liveTasks.length}
+          <span
+            className="text-[0.6875rem] text-muted-foreground tabular-nums"
+            title={
+              hasNextPage
+                ? "Counts include loaded tasks only; more tasks may exist"
+                : undefined
+            }
+          >
+            {countWithMore(completed, hasNextPage)}/
+            {countWithMore(liveTasks.length, hasNextPage)}
           </span>
         ) : null}
         {tasksQuery.data ? (
           <Progress
             value={pct}
-            aria-label="Tasks completed"
+            aria-label={
+              hasNextPage
+                ? "Tasks completed (based on loaded tasks)"
+                : "Tasks completed"
+            }
             className="w-20 gap-0"
           />
         ) : null}
@@ -220,7 +236,7 @@ function TasksPanel({ issue }: { issue: Issue }) {
               </SegmentedControlItem>
             </SegmentedControl>
           ) : null}
-          {tasksQuery.error ? null : (
+          {tasksQuery.isError && !tasksQuery.data ? null : (
             <Button
               variant="ghost"
               size="icon-sm"
@@ -244,17 +260,17 @@ function TasksPanel({ issue }: { issue: Issue }) {
             aria-hidden
           />
           <p className="text-xs text-amber-900 dark:text-amber-100">
-            {held.length === 1
+            {held.length === 1 && !hasNextPage
               ? "1 task is waiting for a person to approve it."
-              : `${held.length} tasks are waiting for a person to approve them.`}{" "}
+              : `${countWithMore(held.length, hasNextPage)} tasks are waiting for a person to approve them.`}{" "}
             <span className="text-amber-800/80 dark:text-amber-200/80">
-              Agents can&apos;t start {held.length === 1 ? "it" : "them"} until approved.
+              Agents can&apos;t start {held.length === 1 && !hasNextPage ? "it" : "them"} until approved.
             </span>
           </p>
         </div>
       ) : null}
 
-      {creating && !tasksQuery.error ? (
+      {creating && !(tasksQuery.isError && !tasksQuery.data) ? (
         <CreateTaskForm
           issue={issue}
           tasks={tasks}
@@ -262,21 +278,41 @@ function TasksPanel({ issue }: { issue: Issue }) {
         />
       ) : null}
 
-      {tasksQuery.error ? (
+      {tasksQuery.isError && !tasksQuery.data ? (
         <QueryError error={tasksQuery.error} what="Tasks" compact />
       ) : tasksQuery.isLoading ? (
         <div className="flex flex-col gap-2">
           <Skeleton className="h-16 w-full rounded-lg" />
           <Skeleton className="h-16 w-full rounded-lg" />
         </div>
-      ) : tasks.length === 0 ? (
+      ) : tasks.length === 0 && !hasNextPage ? (
         <p className="text-xs text-muted-foreground">
           No tasks yet. Break the work down so agents can pick it up.
         </p>
       ) : viewMode === "waterfall" ? (
-        <TaskWaterfallView tasks={tasks} onSelectListView={() => setViewMode("list")} />
+        <div className="flex flex-col gap-2">
+          {tasks.length > 0 ? (
+            <TaskWaterfallView tasks={tasks} onSelectListView={() => setViewMode("list")} />
+          ) : null}
+          <Continuation
+            query={tasksQuery}
+            label="tasks"
+            loadedCount={tasks.length}
+            className="border-t pt-2"
+          />
+        </div>
       ) : viewMode === "tree" ? (
-        <TaskDependencyTree tasks={tasks} onSelectListView={() => setViewMode("list")} />
+        <div className="flex flex-col gap-2">
+          {tasks.length > 0 ? (
+            <TaskDependencyTree tasks={tasks} onSelectListView={() => setViewMode("list")} />
+          ) : null}
+          <Continuation
+            query={tasksQuery}
+            label="tasks"
+            loadedCount={tasks.length}
+            className="border-t pt-2"
+          />
+        </div>
       ) : (
         <div className="flex flex-col gap-2">
           {visible.length > 0 ? (
@@ -299,9 +335,18 @@ function TasksPanel({ issue }: { issue: Issue }) {
               aria-expanded={showClosed}
               onClick={() => setShowClosed((open) => !open)}
             >
-              {showClosed ? "Hide" : "Show"} {closedTasks.length} closed
+              {showClosed ? "Hide" : "Show"}{" "}
+              {countWithMore(closedTasks.length, hasNextPage)} closed
             </Button>
           ) : null}
+          <Continuation
+            query={tasksQuery}
+            label="tasks"
+            loadedCount={tasks.length}
+            className={
+              visible.length > 0 || closedTasks.length > 0 ? "border-t pt-2" : undefined
+            }
+          />
         </div>
       )}
     </section>

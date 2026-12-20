@@ -38,11 +38,13 @@ export function KanbanBoard({
   issues,
   users,
   projectId,
+  hasNextPage,
   onPeek,
 }: {
   issues: Issue[]
   users: User[]
   projectId?: string
+  hasNextPage?: boolean
   onPeek?: (issueKey: string) => void
 }) {
   const router = useRouter()
@@ -99,7 +101,17 @@ export function KanbanBoard({
                 <h2 id={`col-${state}`} className="text-xs font-medium">
                   {STATE_LABEL[state]}
                 </h2>
-                <span className="text-xs text-muted-foreground tabular-nums">{keys.length}</span>
+                <span
+                  className="text-xs text-muted-foreground tabular-nums"
+                  title={
+                    hasNextPage
+                      ? `${keys.length}+ loaded in ${STATE_LABEL[state]}`
+                      : undefined
+                  }
+                >
+                  {keys.length}
+                  {hasNextPage ? "+" : ""}
+                </span>
                 <Button
                   variant="ghost"
                   size="icon-sm"

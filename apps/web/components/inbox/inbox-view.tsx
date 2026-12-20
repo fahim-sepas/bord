@@ -25,6 +25,7 @@ import Link from "next/link"
 import { useCallback, useState } from "react"
 
 import { ActorAvatar, ActorName } from "@/components/common/actor"
+import { Continuation } from "@/components/common/continuation"
 import { QueryError } from "@/components/common/not-available"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
@@ -41,6 +42,7 @@ import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group"
 import { errorMessage } from "@/lib/api"
 import { fullDateTime, timeAgo } from "@/lib/format"
 import { INBOX_KIND_LABEL } from "@/lib/meta"
+import { continuationOf, countWithMore } from "@/lib/pagination"
 import { useApprovals, useInbox, useMarkInboxRead } from "@/lib/queries"
 
 const DAY_FORMAT = new Intl.DateTimeFormat("en", { month: "short", day: "numeric" })
@@ -216,8 +218,10 @@ function InboxRow({ item, setRead }: { item: InboxItem; setRead: SetRead }) {
 function InboxView() {
   const [tab, setTab] = useState<"unread" | "all">("unread")
   const inbox = useInbox(tab === "unread")
+  const inboxPage = continuationOf(inbox)
   const markRead = useMarkInboxRead()
   const approvals = useApprovals()
+  const approvalsPage = continuationOf(approvals)
   const approvalCount = approvals.data?.length ?? 0
 
   const setRead = useCallback<SetRead>(
@@ -264,8 +268,15 @@ function InboxView() {
       <header className="flex h-12 shrink-0 items-center gap-2 border-b px-4 md:px-6">
         <h1 className="text-sm font-semibold">Inbox</h1>
         {unreadCount > 0 ? (
-          <Badge variant="secondary">
-            {unreadCount}
+          <Badge
+            variant="secondary"
+            title={
+              inboxPage.hasNextPage
+                ? `${unreadCount}+ unread loaded; more may exist`
+                : undefined
+            }
+          >
+            {countWithMore(unreadCount, inboxPage.hasNextPage)}
             <span className="sr-only"> unread</span>
           </Badge>
         ) : null}
@@ -285,7 +296,9 @@ function InboxView() {
             variant="ghost"
             size="sm"
             onClick={() => setRead({})}
-            disabled={unreadCount === 0 || markRead.isPending}
+            disabled={
+              (unreadCount === 0 && !inboxPage.hasNextPage) || markRead.isPending
+            }
           >
             <ChecksIcon aria-hidden />
             Mark all read
@@ -293,14 +306,15 @@ function InboxView() {
         </div>
       </header>
 
-      {approvalCount > 0 ? (
+      {approvalCount > 0 || approvalsPage.hasNextPage ? (
         <div className="flex shrink-0 items-center gap-2 border-b border-amber-500/40 bg-amber-500/10 px-4 py-1.5 text-xs md:px-6">
           <HourglassMediumIcon
             className="size-3.5 shrink-0 text-amber-600 dark:text-amber-400"
             aria-hidden
           />
           <span className="min-w-0 truncate text-amber-900 dark:text-amber-100">
-            {approvalCount} task{approvalCount === 1 ? "" : "s"} awaiting approval
+            {countWithMore(approvalCount, approvalsPage.hasNextPage)} task
+            {approvalCount === 1 && !approvalsPage.hasNextPage ? "" : "s"} awaiting approval
           </span>
           <Link
             href="/approvals"
@@ -329,9 +343,9 @@ function InboxView() {
               </div>
             ))}
           </div>
-        ) : inbox.isError ? (
+        ) : inbox.isError && !inbox.data ? (
           <QueryError error={inbox.error} what="Inbox" className="m-6" />
-        ) : items.length === 0 ? (
+        ) : items.length === 0 && !inboxPage.hasNextPage ? (
           <Empty className="m-6 flex-1 border">
             <EmptyHeader>
               <EmptyMedia variant="icon">
@@ -369,6 +383,12 @@ function InboxView() {
                 ))}
               </section>
             ))}
+            <Continuation
+              query={inbox}
+              label="inbox items"
+              loadedCount={items.length}
+              className="border-t px-4 py-2 md:px-6"
+            />
           </>
         )}
       </div>

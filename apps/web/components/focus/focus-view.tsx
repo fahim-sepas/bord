@@ -25,6 +25,7 @@ import { useRouter } from "next/navigation"
 import * as React from "react"
 
 import { ActorAvatar, ActorName } from "@/components/common/actor"
+import { Continuation } from "@/components/common/continuation"
 import { IssueHoverLink } from "@/components/common/issue-hover-card"
 import { LabelChip } from "@/components/common/label-chip"
 import { Markdown } from "@/components/common/markdown"
@@ -554,11 +555,17 @@ function DecisionWorkbench({
   const fullIssue = issueQuery.data
 
   async function copyBrief() {
-    if (!fullIssue) return
-    const brief = buildAgentBrief(fullIssue, tasksQuery.data ?? [])
+    if (!fullIssue || tasksQuery.data === undefined) return
+    const loadedTasks = tasksQuery.data
+    const brief = buildAgentBrief(fullIssue, loadedTasks)
     const copied = await copyText(brief)
-    if (copied) toast.success(`Copied agent brief for ${fullIssue.key}`)
-    else toast.error("Couldn't copy agent brief")
+    if (copied) {
+      toast.success(`Copied agent brief for ${fullIssue.key}`, {
+        description: tasksQuery.hasNextPage
+          ? `Includes only the ${loadedTasks.length} loaded tasks.`
+          : undefined,
+      })
+    } else toast.error("Couldn't copy agent brief")
   }
 
   return (
@@ -586,7 +593,19 @@ function DecisionWorkbench({
         ) : null}
         <div className="ml-auto flex items-center gap-1.5">
           {fullIssue ? (
-            <Button variant="ghost" size="xs" onClick={() => void copyBrief()}>
+            <Button
+              variant="ghost"
+              size="xs"
+              disabled={tasksQuery.data === undefined}
+              title={
+                tasksQuery.data === undefined
+                  ? "Loading tasks…"
+                  : tasksQuery.hasNextPage
+                    ? `Copies only the ${tasksQuery.data.length} loaded tasks`
+                    : undefined
+              }
+              onClick={() => void copyBrief()}
+            >
               <CopyIcon />
               Copy agent brief
             </Button>
@@ -598,6 +617,14 @@ function DecisionWorkbench({
           </Button>
         </div>
       </div>
+
+      <Continuation
+        query={tasksQuery}
+        label="tasks"
+        loadedCount={tasksQuery.data?.length}
+        compact
+        className="border-b bg-muted/10 px-5 py-1.5"
+      />
 
       <div className="mx-auto flex w-full max-w-3xl flex-col gap-5 px-5 py-5">
         <div className="flex flex-col gap-2">

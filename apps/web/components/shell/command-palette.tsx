@@ -24,9 +24,11 @@ import { useRouter } from "next/navigation"
 import { useTheme } from "next-themes"
 import * as React from "react"
 
+import { Continuation } from "@/components/common/continuation"
 import { StateIcon } from "@/components/common/state-icon"
 import { ProjectMark } from "@/components/issue/pickers"
 import { useAppCommands } from "@/components/shell/app-commands"
+import { Button } from "@/components/ui/button"
 import {
   Command,
   CommandDialog,
@@ -37,7 +39,9 @@ import {
   CommandList,
   CommandShortcut,
 } from "@/components/ui/command"
+import { Spinner } from "@/components/ui/spinner"
 import { useSignOut } from "@/lib/auth"
+import { continuationOf, countWithMore } from "@/lib/pagination"
 import { densityPreference } from "@/lib/preferences"
 import { useIssues, useMe, useProjects, useSavedViews } from "@/lib/queries"
 
@@ -103,7 +107,19 @@ function CommandPaletteBody({
   const { data: me } = useMe()
   const { data: projects = [] } = useProjects()
   const { data: views = [] } = useSavedViews()
-  const { data: issues = [] } = useIssues({})
+  const trimmed = query.trim()
+  const [debouncedSearch, setDebouncedSearch] = React.useState(trimmed)
+  React.useEffect(() => {
+    const timer = setTimeout(() => setDebouncedSearch(trimmed), trimmed ? 200 : 0)
+    return () => clearTimeout(timer)
+  }, [trimmed])
+  const searching = trimmed.length > 0
+  const pendingSearch = trimmed !== debouncedSearch
+  const issuesQuery = useIssues({ q: debouncedSearch || undefined })
+  const issuesPage = continuationOf(issuesQuery)
+  const issues = issuesQuery.data ?? []
+  const issuesLoading = pendingSearch || issuesQuery.isPending
+  const issuesError = issuesQuery.isError && !issuesQuery.data
   const isAdmin = me?.user.role === "admin"
 
   const go = (href: string) => () => router.push(href)
@@ -132,19 +148,22 @@ function CommandPaletteBody({
     actions.set("people-settings", go("/settings/people"))
   }
 
-  const trimmed = query.trim().toLowerCase()
-  const matchingIssues = trimmed
-    ? issues
-        .filter(
-          (i) => i.key.toLowerCase().includes(trimmed) || i.title.toLowerCase().includes(trimmed)
-        )
-        .slice(0, 8)
-    : issues.slice(0, 5)
+  const shownIssues = searching ? issues : issues.slice(0, 5)
 
   return (
     <Command
       query={query}
       onQueryChange={(next) => onQueryChange(next)}
+      filter={(item, search) => {
+        const value = String(item.value)
+        // Issue results are already filtered and ranked by the server query.
+        if (value.startsWith("issue:")) return 1
+        const needle = search.trim().toLowerCase()
+        if (!needle) return 1
+        const haystack = `${item.label ?? value} ${(item.keywords ?? []).join(" ")}`.toLowerCase()
+        return needle.split(/\s+/).every((part) => haystack.includes(part)) ? 1 : 0
+      }}
+      status={issuesLoading ? "loading" : issuesError ? "error" : "idle"}
       onAction={(value) => {
         onDone()
         const action = actions.get(value)
@@ -158,9 +177,42 @@ function CommandPaletteBody({
       <CommandInput placeholder="Search issues, projects, commands…" autoFocus />
       <CommandEmpty>No matching issues or commands.</CommandEmpty>
       <CommandList>
-        {matchingIssues.length ? (
-          <CommandGroup heading={trimmed ? "Issues" : "Recent issues"}>
-            {matchingIssues.map((issue) => (
+        {issuesLoading ? (
+          <CommandGroup heading={searching ? "Issues" : "Recent issues"}>
+            <div
+              role="status"
+              className="flex items-center gap-2 px-2.5 py-2 text-xs text-muted-foreground"
+            >
+              <Spinner className="size-3.5" />
+              {searching ? "Searching issues…" : "Loading recent issues…"}
+            </div>
+          </CommandGroup>
+        ) : issuesError ? (
+          <CommandGroup heading={searching ? "Issues" : "Recent issues"}>
+            <div
+              role="alert"
+              className="flex flex-wrap items-center gap-2 px-2.5 py-2 text-xs text-destructive"
+            >
+              Couldn&apos;t search issues.
+              <Button
+                type="button"
+                size="xs"
+                variant="outline"
+                onClick={() => void issuesQuery.refetch()}
+              >
+                Retry
+              </Button>
+            </div>
+          </CommandGroup>
+        ) : shownIssues.length ? (
+          <CommandGroup
+            heading={
+              searching
+                ? `Issues (${countWithMore(issues.length, issuesPage.hasNextPage)} loaded)`
+                : "Recent issues"
+            }
+          >
+            {shownIssues.map((issue) => (
               <CommandItem
                 key={issue.id}
                 value={`issue:${issue.key}`}
@@ -173,6 +225,12 @@ function CommandPaletteBody({
                 <span className="truncate">{issue.title}</span>
               </CommandItem>
             ))}
+          </CommandGroup>
+        ) : searching ? (
+          <CommandGroup heading="Issues">
+            <p role="status" className="px-2.5 py-2 text-xs text-muted-foreground">
+              No matching issues loaded. Try searching all issues.
+            </p>
           </CommandGroup>
         ) : null}
         <CommandGroup heading="Actions">
@@ -318,6 +376,15 @@ function CommandPaletteBody({
           </CommandGroup>
         ) : null}
       </CommandList>
+      {searching && !issuesLoading && !issuesError ? (
+        <Continuation
+          query={issuesQuery}
+          label="issues"
+          loadedCount={issues.length}
+          compact
+          className="shrink-0 border-t px-2 py-1.5"
+        />
+      ) : null}
     </Command>
   )
 }

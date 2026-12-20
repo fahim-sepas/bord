@@ -57,6 +57,7 @@ import {
 import { toast } from "@/components/ui/toast"
 import { errorMessage, isNotImplemented } from "@/lib/api"
 import { useAuthConfig, useSignOut } from "@/lib/auth"
+import { countWithMore } from "@/lib/pagination"
 import { densityPreference } from "@/lib/preferences"
 import {
   useApprovals,
@@ -108,7 +109,9 @@ export function AppSidebar() {
   const pulse = usePulse()
   const deleteView = useDeleteSavedView()
   const unread = inbox.data?.length ?? 0
+  const unreadPartial = inbox.hasNextPage
   const pendingApprovals = approvals.data?.length ?? 0
+  const approvalsPartial = approvals.hasNextPage
   const focusCount = pulse.data?.attention.length ?? 0
   const activeLeases = pulse.data?.summary.activeLeases ?? 0
   const isAdmin = me?.user.role === "admin"
@@ -162,8 +165,19 @@ export function AppSidebar() {
               icon={<TrayIcon />}
               badge={
                 unread > 0 ? (
-                  <SidebarMenuBadge aria-label={`${unread} unread`}>
-                    {unread > 99 ? "99+" : unread}
+                  <SidebarMenuBadge
+                    aria-label={
+                      unreadPartial
+                        ? `${unread} or more unread; more may exist`
+                        : `${unread} unread`
+                    }
+                    title={
+                      unreadPartial
+                        ? `${unread}+ unread loaded; more may exist`
+                        : undefined
+                    }
+                  >
+                    {unread > 99 ? "99+" : countWithMore(unread, unreadPartial)}
                   </SidebarMenuBadge>
                 ) : null
               }
@@ -176,8 +190,21 @@ export function AppSidebar() {
               icon={<SealCheckIcon />}
               badge={
                 pendingApprovals > 0 ? (
-                  <SidebarMenuBadge aria-label={`${pendingApprovals} waiting for approval`}>
-                    {pendingApprovals > 99 ? "99+" : pendingApprovals}
+                  <SidebarMenuBadge
+                    aria-label={
+                      approvalsPartial
+                        ? `${pendingApprovals} or more waiting for approval; more may exist`
+                        : `${pendingApprovals} waiting for approval`
+                    }
+                    title={
+                      approvalsPartial
+                        ? `${pendingApprovals}+ approvals loaded; more may exist`
+                        : undefined
+                    }
+                  >
+                    {pendingApprovals > 99
+                      ? "99+"
+                      : countWithMore(pendingApprovals, approvalsPartial)}
                   </SidebarMenuBadge>
                 ) : null
               }

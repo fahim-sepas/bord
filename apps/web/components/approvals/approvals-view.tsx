@@ -11,6 +11,7 @@ import Link from "next/link"
 import * as React from "react"
 
 import { ActorAvatar, ActorName } from "@/components/common/actor"
+import { Continuation } from "@/components/common/continuation"
 import { Markdown } from "@/components/common/markdown"
 import { QueryError } from "@/components/common/not-available"
 import { ProjectMark } from "@/components/issue/pickers"
@@ -38,6 +39,7 @@ import { Textarea } from "@/components/ui/textarea"
 import { toast } from "@/components/ui/toast"
 import { errorMessage } from "@/lib/api"
 import { fullDateTime, timeAgo } from "@/lib/format"
+import { continuationOf, countWithMore } from "@/lib/pagination"
 import {
   useApproveTask,
   useApprovals,
@@ -79,6 +81,7 @@ function groupByProject(
 
 function ApprovalsView() {
   const approvals = useApprovals()
+  const approvalsPage = continuationOf(approvals)
   const projects = useProjects()
   const approve = useApproveTask()
   const cancel = useCancelTask()
@@ -167,8 +170,15 @@ function ApprovalsView() {
       <header className="flex h-12 shrink-0 items-center gap-2 border-b px-4 md:px-6">
         <h1 className="text-sm font-semibold">Awaiting approval</h1>
         {approvals.data ? (
-          <Badge variant="secondary">
-            {items.length}
+          <Badge
+            variant="secondary"
+            title={
+              approvalsPage.hasNextPage
+                ? `${items.length}+ loaded; more approvals may exist`
+                : undefined
+            }
+          >
+            {countWithMore(items.length, approvalsPage.hasNextPage)}
             <span className="sr-only"> awaiting approval</span>
           </Badge>
         ) : null}
@@ -199,13 +209,13 @@ function ApprovalsView() {
               </div>
             ))}
           </div>
-        ) : approvals.isError ? (
+        ) : approvals.isError && !approvals.data ? (
           <QueryError
             error={approvals.error}
             what="Approvals"
             className="m-4 md:m-6"
           />
-        ) : items.length === 0 ? (
+        ) : items.length === 0 && !approvalsPage.hasNextPage ? (
           <Empty className="m-4 flex-1 border md:m-6">
             <EmptyHeader>
               <EmptyMedia variant="icon">
@@ -219,35 +229,50 @@ function ApprovalsView() {
             </EmptyHeader>
           </Empty>
         ) : (
-          groups.map((group) => (
-            <section
-              key={group.projectKey}
-              aria-labelledby={`approvals-${group.projectKey}`}
-            >
-              <h2
-                id={`approvals-${group.projectKey}`}
-                className="flex items-center gap-1.5 border-b bg-muted/40 px-4 py-1.5 text-[0.6875rem] font-medium tracking-wide text-muted-foreground uppercase md:px-6"
+          <>
+            {groups.map((group) => (
+              <section
+                key={group.projectKey}
+                aria-labelledby={`approvals-${group.projectKey}`}
               >
-                <ProjectMark projectKey={group.projectKey} />
-                <span className="truncate">{group.projectName}</span>
-                <span className="font-normal tracking-normal normal-case tabular-nums">
-                  {group.items.length}
-                </span>
-              </h2>
-              <ul>
-                {group.items.map((item) => (
-                  <ApprovalRow
-                    key={item.task.id}
-                    item={item}
-                    approving={approving.has(item.task.id)}
-                    canceling={canceling.has(item.task.id)}
-                    onApprove={() => void handleApprove(item)}
-                    onCancel={() => setCancelTarget(item)}
-                  />
-                ))}
-              </ul>
-            </section>
-          ))
+                <h2
+                  id={`approvals-${group.projectKey}`}
+                  className="flex items-center gap-1.5 border-b bg-muted/40 px-4 py-1.5 text-[0.6875rem] font-medium tracking-wide text-muted-foreground uppercase md:px-6"
+                >
+                  <ProjectMark projectKey={group.projectKey} />
+                  <span className="truncate">{group.projectName}</span>
+                  <span
+                    className="font-normal tracking-normal normal-case tabular-nums"
+                    title={
+                      approvalsPage.hasNextPage
+                        ? `${group.items.length}+ loaded in this project`
+                        : undefined
+                    }
+                  >
+                    {countWithMore(group.items.length, approvalsPage.hasNextPage)}
+                  </span>
+                </h2>
+                <ul>
+                  {group.items.map((item) => (
+                    <ApprovalRow
+                      key={item.task.id}
+                      item={item}
+                      approving={approving.has(item.task.id)}
+                      canceling={canceling.has(item.task.id)}
+                      onApprove={() => void handleApprove(item)}
+                      onCancel={() => setCancelTarget(item)}
+                    />
+                  ))}
+                </ul>
+              </section>
+            ))}
+            <Continuation
+              query={approvals}
+              label="approvals"
+              loadedCount={items.length}
+              className="border-t px-4 py-2 md:px-6"
+            />
+          </>
         )}
       </div>
 

@@ -18,6 +18,7 @@ import {
 import { usePathname, useRouter, useSearchParams } from "next/navigation"
 import * as React from "react"
 
+import { Continuation } from "@/components/common/continuation"
 import { QueryError } from "@/components/common/not-available"
 import { StateIcon } from "@/components/common/state-icon"
 import { BulkActionToolbar } from "@/components/issues/bulk-action-toolbar"
@@ -54,6 +55,7 @@ import {
   type IssueFilter,
 } from "@/lib/filters"
 import { ISSUE_STATES, PRIORITY_RANK, STATE_LABEL } from "@/lib/meta"
+import { countWithMore, continuationOf } from "@/lib/pagination"
 import { useCreateSavedView, useIssues, useKnownLabels, useProjects, useUsers } from "@/lib/queries"
 
 type Layout = "list" | "board"
@@ -140,7 +142,7 @@ export function IssuesView({
       : "list"
   const filter = mergeFilters(base, userFilter)
 
-  const issues = useIssues(filter)
+  const issues = useIssues(filter, layout === "board" ? "manual" : "priority")
   const { data: projects = [] } = useProjects()
   const { data: users = [] } = useUsers()
   const labels = useKnownLabels()
@@ -186,6 +188,7 @@ export function IssuesView({
     [initial, layout, pathname, project, router]
   )
 
+  const issuesPage = continuationOf(issues)
   const sorted = React.useMemo(() => sortIssues(issues.data ?? []), [issues.data])
   const selectedIssues = React.useMemo(
     () => sorted.filter((i) => selectedIds.has(i.id)),
@@ -202,8 +205,17 @@ export function IssuesView({
             {title}
           </h1>
           {issues.data ? (
-            <span className="text-xs text-muted-foreground tabular-nums" aria-live="polite">
-              {issues.data.length} issue{issues.data.length === 1 ? "" : "s"}
+            <span
+              className="text-xs text-muted-foreground tabular-nums"
+              aria-live="polite"
+              title={
+                issuesPage.hasNextPage
+                  ? `${sorted.length}+ issues loaded; more may exist`
+                  : undefined
+              }
+            >
+              {countWithMore(sorted.length, issuesPage.hasNextPage)} issue
+              {sorted.length === 1 && !issuesPage.hasNextPage ? "" : "s"}
             </span>
           ) : null}
           <div className="ml-auto flex flex-wrap items-center justify-end gap-1.5">
@@ -268,9 +280,9 @@ export function IssuesView({
       <div className="flex min-h-0 flex-1 flex-col overflow-auto">
         {issues.isPending ? (
           <ListSkeleton />
-        ) : issues.isError ? (
+        ) : issues.isError && !issues.data ? (
           <QueryError error={issues.error} what="Issues" className="m-4" />
-        ) : sorted.length === 0 ? (
+        ) : sorted.length === 0 && !issuesPage.hasNextPage ? (
           <EmptyIssues
             filtered={!isFilterEmpty(userFilter)}
             onClear={() => setFilter({})}
@@ -279,21 +291,41 @@ export function IssuesView({
         ) : layout === "board" ? (
           <>
             <KanbanHelp />
-            <KanbanBoard
-              issues={sorted}
-              users={users}
-              projectId={project?.id}
-              onPeek={setPeekKey}
-            />
+            <div className="flex min-h-0 flex-1 flex-col">
+              <div className="min-h-0 flex-1">
+                <KanbanBoard
+                  issues={sorted}
+                  users={users}
+                  projectId={project?.id}
+                  hasNextPage={issuesPage.hasNextPage}
+                  onPeek={setPeekKey}
+                />
+              </div>
+              <Continuation
+                query={issues}
+                label="issues"
+                loadedCount={sorted.length}
+                className="shrink-0 border-t bg-background px-3 py-2 md:px-4"
+              />
+            </div>
           </>
         ) : (
-          <GroupedList
-            issues={sorted}
-            selectedIds={selectedIds}
-            onToggleSelect={toggleSelect}
-            onPeek={setPeekKey}
-            onCreate={(state) => openNewIssue({ ...newIssueDefaults, state })}
-          />
+          <>
+            <GroupedList
+              issues={sorted}
+              hasNextPage={issuesPage.hasNextPage}
+              selectedIds={selectedIds}
+              onToggleSelect={toggleSelect}
+              onPeek={setPeekKey}
+              onCreate={(state) => openNewIssue({ ...newIssueDefaults, state })}
+            />
+            <Continuation
+              query={issues}
+              label="issues"
+              loadedCount={sorted.length}
+              className="border-t px-3 py-2 md:px-4"
+            />
+          </>
         )}
       </div>
 
@@ -313,12 +345,14 @@ export function IssuesView({
 
 function GroupedList({
   issues,
+  hasNextPage,
   selectedIds,
   onToggleSelect,
   onPeek,
   onCreate,
 }: {
   issues: Issue[]
+  hasNextPage?: boolean
   selectedIds: ReadonlySet<string>
   onToggleSelect: (issueId: string) => void
   onPeek: (issueKey: string) => void
@@ -380,7 +414,12 @@ function GroupedList({
               />
               <StateIcon state={state} />
               {STATE_LABEL[state]}
-              <span className="font-normal text-muted-foreground tabular-nums">{items.length}</span>
+              <span
+                className="font-normal text-muted-foreground tabular-nums"
+                title={hasNextPage ? `${items.length}+ loaded in this state` : undefined}
+              >
+                {countWithMore(items.length, hasNextPage)}
+              </span>
             </CollapsibleTrigger>
             <Button
               variant="ghost"

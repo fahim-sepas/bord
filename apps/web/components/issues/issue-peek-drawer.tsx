@@ -105,15 +105,21 @@ function PeekBody({ issueKey }: { issueKey: string }) {
   )
 
   async function copyBrief() {
-    if (!issue) return
-    const copied = await copyText(buildAgentBrief(issue, tasksQuery.data ?? []))
-    if (copied) toast.success(`Copied agent brief for ${issue.key}`)
-    else toast.error("Couldn't copy to the clipboard")
+    if (!issue || tasksQuery.data === undefined) return
+    const loadedTasks = tasksQuery.data
+    const copied = await copyText(buildAgentBrief(issue, loadedTasks))
+    if (copied) {
+      toast.success(`Copied agent brief for ${issue.key}`, {
+        description: tasksQuery.hasNextPage
+          ? `Includes only the ${loadedTasks.length} loaded tasks.`
+          : undefined,
+      })
+    } else toast.error("Couldn't copy to the clipboard")
   }
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      <header className="flex shrink-0 items-center gap-2 border-b px-4 py-3">
+      <header className="flex shrink-0 flex-wrap items-center gap-2 border-b px-4 py-3">
         {issue ? (
           <>
             <ProjectMark projectKey={issue.projectKey} />
@@ -128,7 +134,19 @@ function PeekBody({ issueKey }: { issueKey: string }) {
         )}
         <div className="ml-auto flex items-center gap-1">
           {issue ? (
-            <Button variant="ghost" size="xs" onClick={() => void copyBrief()}>
+            <Button
+              variant="ghost"
+              size="xs"
+              disabled={tasksQuery.data === undefined}
+              title={
+                tasksQuery.data === undefined
+                  ? "Loading tasks…"
+                  : tasksQuery.hasNextPage
+                    ? `Copies the ${tasksQuery.data.length} loaded tasks`
+                    : undefined
+              }
+              onClick={() => void copyBrief()}
+            >
               <CopyIcon />
               Agent brief
             </Button>
@@ -201,7 +219,8 @@ function PeekBody({ issueKey }: { issueKey: string }) {
                   <IssueTimeline entries={timelineQuery.data.slice(-8)} users={userMap} />
                   {timelineQuery.data.length > 8 ? (
                     <p className="text-[0.6875rem] text-muted-foreground">
-                      Showing latest 8 of {timelineQuery.data.length} events.{" "}
+                      Showing latest 8 of {timelineQuery.data.length}
+                      {timelineQuery.hasNextPage ? "+" : ""} loaded events.{" "}
                       <Link
                         href={`/issues/${issueKey}`}
                         className="underline underline-offset-2 hover:text-foreground"

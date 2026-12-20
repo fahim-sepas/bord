@@ -13,6 +13,7 @@ import Link from "next/link"
 import * as React from "react"
 
 import { ActorAvatar, ActorName } from "@/components/common/actor"
+import { Continuation } from "@/components/common/continuation"
 import { LabelChip } from "@/components/common/label-chip"
 import { Markdown } from "@/components/common/markdown"
 import { QueryError } from "@/components/common/not-available"
@@ -120,9 +121,16 @@ function IssueHeader({ issue }: { issue: Issue }) {
   const archive = useArchiveIssue()
 
   const copyAgentBrief = () => {
-    void copyText(buildAgentBrief(issue, tasks.data ?? [])).then((copied) => {
-      if (copied) toast.success(`Copied agent brief for ${issue.key}`)
-      else toast.error("Couldn't copy to the clipboard")
+    if (tasks.data === undefined) return
+    const loadedTasks = tasks.data
+    void copyText(buildAgentBrief(issue, loadedTasks)).then((copied) => {
+      if (copied) {
+        toast.success(`Copied agent brief for ${issue.key}`, {
+          description: tasks.hasNextPage
+            ? `Includes only the ${loadedTasks.length} loaded tasks.`
+            : undefined,
+        })
+      } else toast.error("Couldn't copy to the clipboard")
     })
   }
 
@@ -150,6 +158,14 @@ function IssueHeader({ issue }: { issue: Issue }) {
         variant="ghost"
         size="xs"
         className="ml-auto text-muted-foreground hover:text-foreground"
+        disabled={tasks.data === undefined}
+        title={
+          tasks.data === undefined
+            ? "Loading tasks…"
+            : tasks.hasNextPage
+              ? `Copies only the ${tasks.data.length} loaded tasks`
+              : undefined
+        }
         onClick={copyAgentBrief}
       >
         <CopyIcon />
@@ -162,7 +178,7 @@ function IssueHeader({ issue }: { issue: Issue }) {
           <DotsThreeIcon weight="bold" />
         </DropdownMenuTrigger>
         <DropdownMenuContent align="end" className="w-48">
-          <DropdownMenuItem onSelect={copyAgentBrief}>
+          <DropdownMenuItem disabled={tasks.data === undefined} onSelect={copyAgentBrief}>
             <CopyIcon />
             Copy agent brief
           </DropdownMenuItem>
@@ -476,8 +492,17 @@ function Activity({ issue }: { issue: Issue }) {
         </div>
       ) : (
         <>
+          <Continuation
+            query={timeline}
+            label="activity"
+            loadedCount={timeline.data?.length}
+            direction="older"
+            className="border-b pb-2"
+          />
           <IssueTimeline entries={entries} users={users} />
-          {timeline.isError ? <QueryError error={timeline.error} what="Full activity" compact /> : null}
+          {timeline.isError && !timeline.data ? (
+            <QueryError error={timeline.error} what="Full activity" compact />
+          ) : null}
         </>
       )}
       <CommentComposer

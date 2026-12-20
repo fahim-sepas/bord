@@ -5,6 +5,7 @@ import { PlusIcon, XIcon } from "@phosphor-icons/react"
 import Link from "next/link"
 import * as React from "react"
 
+import { Continuation } from "@/components/common/continuation"
 import { QueryError } from "@/components/common/not-available"
 import { StateIcon } from "@/components/common/state-icon"
 import { Button } from "@/components/ui/button"
@@ -18,6 +19,7 @@ import {
 } from "@/components/ui/combobox"
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
+import { Spinner } from "@/components/ui/spinner"
 import { toast } from "@/components/ui/toast"
 import { errorMessage } from "@/lib/api"
 import { useAddRelation, useIssues, useRelations, useRemoveRelation } from "@/lib/queries"
@@ -87,14 +89,38 @@ export function Relations({ issue }: { issue: Issue }) {
 function AddRelationButton({ issue }: { issue: Issue }) {
   const [open, setOpen] = React.useState(false)
   const [type, setType] = React.useState<AddRelation["type"]>("relates_to")
+  const [searchQuery, setSearchQuery] = React.useState("")
+  const trimmedSearch = searchQuery.trim()
+  const [debouncedSearch, setDebouncedSearch] = React.useState("")
+  React.useEffect(() => {
+    const timer = setTimeout(
+      () => setDebouncedSearch(trimmedSearch),
+      trimmedSearch ? 200 : 0
+    )
+    return () => clearTimeout(timer)
+  }, [trimmedSearch])
+  const searching = trimmedSearch.length > 0
+  const pendingSearch = trimmedSearch !== debouncedSearch
   const add = useAddRelation(issue.key)
-  const { data: issues = [] } = useIssues({})
-  const options = issues
-    .filter((i) => i.id !== issue.id)
-    .map((i) => ({ value: i.key, label: `${i.key} ${i.title}` }))
+  const issuesQuery = useIssues({ q: debouncedSearch || undefined })
+  const issues = issuesQuery.data ?? []
+  const issuesLoading = pendingSearch || issuesQuery.isPending
+  const issuesError = issuesQuery.isError && !issuesQuery.data
+  const options =
+    issuesLoading || issuesError
+      ? []
+      : issues
+          .filter((i) => i.id !== issue.id)
+          .map((i) => ({ value: i.key, label: `${i.key} ${i.title}` }))
 
   return (
-    <Popover open={open} onOpenChange={setOpen}>
+    <Popover
+      open={open}
+      onOpenChange={(next) => {
+        setOpen(next)
+        if (!next) setSearchQuery("")
+      }}
+    >
       <PopoverTrigger render={<Button variant="ghost" size="sm" className="w-fit text-muted-foreground" />}>
         <PlusIcon />
         Add relation
@@ -118,6 +144,10 @@ function AddRelationButton({ issue }: { issue: Issue }) {
         </Select>
         <Combobox
           items={options}
+          filter={searching && !pendingSearch ? false : "contains"}
+          onQueryChange={(next, details) => {
+            if (!details?.composing) setSearchQuery(next)
+          }}
           onValueChange={(value) => {
             if (!value) return
             add.mutate(
@@ -125,6 +155,7 @@ function AddRelationButton({ issue }: { issue: Issue }) {
               {
                 onSuccess: () => {
                   setOpen(false)
+                  setSearchQuery("")
                   toast.success("Relation added")
                 },
                 onError: (e) => toast.error(errorMessage(e)),
@@ -134,7 +165,16 @@ function AddRelationButton({ issue }: { issue: Issue }) {
         >
           <ComboboxInput placeholder="Find an issue…" aria-label="Issue" />
           <ComboboxContent>
-            <ComboboxEmpty>No issues found.</ComboboxEmpty>
+            <ComboboxEmpty>
+              {issuesLoading ? (
+                <span className="inline-flex items-center gap-1.5">
+                  <Spinner className="size-3" />
+                  Searching issues…
+                </span>
+              ) : issuesError ? null : (
+                "No issues found."
+              )}
+            </ComboboxEmpty>
             <ComboboxList>
               {(item: { value: string; label: string }) => (
                 <ComboboxItem key={item.value} value={item.value}>
@@ -144,6 +184,28 @@ function AddRelationButton({ issue }: { issue: Issue }) {
             </ComboboxList>
           </ComboboxContent>
         </Combobox>
+        {issuesError ? (
+          <div
+            role="alert"
+            className="flex items-center gap-2 px-1 text-xs text-destructive"
+          >
+            Couldn&apos;t search issues.
+            <Button
+              type="button"
+              variant="outline"
+              size="xs"
+              onClick={() => void issuesQuery.refetch()}
+            >
+              Retry
+            </Button>
+          </div>
+        ) : null}
+        <Continuation
+          query={issuesQuery}
+          label="issues"
+          compact
+          className="justify-start"
+        />
       </PopoverContent>
     </Popover>
   )

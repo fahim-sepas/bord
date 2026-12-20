@@ -5,22 +5,25 @@ import { QuestionIcon } from "@phosphor-icons/react"
 import * as React from "react"
 
 import { ActorName } from "@/components/common/actor"
+import { Continuation } from "@/components/common/continuation"
 import { Button } from "@/components/ui/button"
 import { Label } from "@/components/ui/label"
 import { Spinner } from "@/components/ui/spinner"
 import { Textarea } from "@/components/ui/textarea"
 import { api } from "@/lib/api"
+import { continuationOf } from "@/lib/pagination"
 import { useTasks } from "@/lib/queries"
 
 import { firstLine, useTaskRunner, type TaskRunner } from "./tasks-panel"
 
 function NeedsInputCallout({ issue }: { issue: Issue }) {
   const tasksQuery = useTasks(issue.key)
+  const tasksPage = continuationOf(tasksQuery)
   const runner = useTaskRunner(issue.key)
 
   if (tasksQuery.isLoading) return null
 
-  if (tasksQuery.error) {
+  if (tasksQuery.isError && !tasksQuery.data) {
     return issue.needsInput ? (
       <div
         role="status"
@@ -32,17 +35,42 @@ function NeedsInputCallout({ issue }: { issue: Issue }) {
     ) : null
   }
 
-  const blocked = (tasksQuery.data ?? []).filter(
+  const tasks = tasksQuery.data ?? []
+  const blocked = tasks.filter(
     (task) => task.state === "blocked" && !task.awaitingApproval
   )
 
-  if (blocked.length === 0) return null
+  if (blocked.length === 0) {
+    // The issue knows a question exists even if the task holding it has not
+    // been loaded yet; keep the continuation visible instead of hiding it.
+    if (!issue.needsInput || !tasksPage.hasNextPage) return null
+    return (
+      <div className="flex flex-col gap-1.5">
+        <p className="text-xs text-muted-foreground">
+          The waiting task isn&apos;t loaded yet.
+        </p>
+        <Continuation
+          query={tasksQuery}
+          label="tasks"
+          loadedCount={tasks.length}
+          compact
+          className="justify-start"
+        />
+      </div>
+    )
+  }
 
   return (
     <div className="flex flex-col gap-2">
       {blocked.map((task) => (
         <BlockedCallout key={task.id} task={task} runner={runner} />
       ))}
+      <Continuation
+        query={tasksQuery}
+        label="tasks"
+        loadedCount={tasks.length}
+        compact
+      />
     </div>
   )
 }
