@@ -206,6 +206,9 @@ export function createBordClient(options: BordClientOptions = {}) {
       /** Live human-agent pulse: ranked attention queue, active agent fleet, and ready tasks. */
       get: (query?: RouteQuery<"getPulse">, init?: BordRequestInit) =>
         request("getPulse", { query }, init),
+      /** Compact pulse totals (counts, autonomy, attention count) from issue aggregates. */
+      summary: (query?: RouteQuery<"getPulseSummary">, init?: BordRequestInit) =>
+        request("getPulseSummary", { query }, init),
     },
 
     // ── saved views ─────────────────────────────────────────────────────────
@@ -334,4 +337,5 @@ const covered = {
   resetUserPassword: true,
   listApprovals: true,
   getPulse: true,
+  getPulseSummary: true,
 } satisfies Record<RouteName, true>

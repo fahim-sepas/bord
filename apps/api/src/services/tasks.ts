@@ -32,7 +32,17 @@ import {
   TASK_APPROVAL_KIND,
   TASK_QUESTION_KIND,
 } from "@bord/contracts"
-import { type Db, type IssueRow, issues, projects, type TaskRow, taskDependencies, tasks, type Tx } from "@bord/db"
+import {
+  type Db,
+  type IssueRow,
+  issueTaskCounts,
+  issues,
+  projects,
+  type TaskRow,
+  taskDependencies,
+  tasks,
+  type Tx,
+} from "@bord/db"
 import { and, asc, eq, inArray, isNull, sql } from "drizzle-orm"
 import type { Actor } from "../auth/types.ts"
 import { ApiError, badRequest, forbidden, notFound } from "../http/errors.ts"
@@ -92,6 +102,10 @@ export function toTask(row: TaskRow, needs: string[] = [], now = Date.now()): Ta
           until: row.claimUntil.toISOString(),
         }
       : null
+  const lastActor = row.lastActor ?? row.claimActor ?? row.createdBy ?? null
+  const lastActorAt =
+    row.lastActorAt?.toISOString() ??
+    (lastActor ? row.createdAt.toISOString() : null)
   return {
     id: row.id,
     issueId: row.issueId,
@@ -99,7 +113,8 @@ export function toTask(row: TaskRow, needs: string[] = [], now = Date.now()): Ta
     state,
     labels: row.labels ?? [],
     createdBy: row.createdBy ?? null,
-    lastActor: row.lastActor ?? row.claimActor ?? row.createdBy ?? null,
+    lastActor,
+    lastActorAt,
     assignedTo: row.assignedTo ?? null,
     needs,
     claim: claimView,
@@ -215,17 +230,23 @@ export async function taskCountsForIssues(db: Db | Tx, issueIds: string[]): Prom
   for (const id of ids) out.set(id, { total: 0, completed: 0, blocked: 0, awaitingApproval: 0 })
   if (ids.length === 0) return out
   const rows = await db
-    .select({
-      issueId: tasks.issueId,
-      total: sql<number>`count(*) filter (where ${tasks.state} <> 'canceled')::int`,
-      completed: sql<number>`count(*) filter (where ${tasks.state} = 'completed')::int`,
-      blocked: sql<number>`count(*) filter (where ${tasks.state} = 'blocked')::int`,
-      awaitingApproval: sql<number>`count(*) filter (where ${tasks.state} = 'blocked' and ${tasks.blockedKind} = ${TASK_APPROVAL_KIND})::int`,
+    .select()
+    .from(issueTaskCounts)
+    .where(sql`${issueTaskCounts.issueId} = any(${sql.param(ids)}::uuid[])`)
+  for (const row of rows) {
+    out.set(row.issueId, {
+      total:
+        row.ready +
+        row.claimed +
+        row.waiting +
+        row.failed +
+        row.blocked +
+        row.completed,
+      completed: row.completed,
+      blocked: row.blocked,
+      awaitingApproval: row.approvals,
     })
-    .from(tasks)
-    .where(inArray(tasks.issueId, ids))
-    .groupBy(tasks.issueId)
-  for (const { issueId, ...counts } of rows) out.set(issueId, counts)
+  }
   return out
 }
 
@@ -428,6 +449,7 @@ async function claimLocked(
       epoch,
       claimActor: ref,
       lastActor: ref,
+      lastActorAt: now,
       claimUntil: until,
       tokenHash: hashToken(token),
       blockedKind: null,
@@ -597,6 +619,7 @@ export async function createTask(
         labels,
         createdBy: ref,
         lastActor: ref,
+        lastActorAt: now,
         assignedTo: body.assignedTo ?? null,
         epoch: 0,
         ...(gated
@@ -673,7 +696,12 @@ export async function renewTask(
     const until = new Date(now.getTime() + (body.lease ?? DEFAULT_LEASE_SECONDS) * 1000)
     const [updated] = await tx
       .update(tasks)
-      .set({ claimUntil: until, updatedAt: now })
+      .set({
+        claimUntil: until,
+        lastActor: actorRefOf(actor),
+        lastActorAt: now,
+        updatedAt: now,
+      })
       .where(eq(tasks.id, task.id))
       .returning()
     // A renewal is bookkeeping: no event or history entry.
@@ -694,6 +722,7 @@ export async function releaseTask(deps: Deps, actor: Actor, ref: string, body: P
         blockedKind: null,
         blockedReason: null,
         lastActor: actorRefOf(actor),
+        lastActorAt: now,
         updatedAt: now,
       })
       .where(eq(tasks.id, task.id))
@@ -720,6 +749,7 @@ export async function completeTask(deps: Deps, actor: Actor, ref: string, body: 
         blockedKind: null,
         blockedReason: null,
         lastActor: actorRefOf(actor),
+        lastActorAt: now,
         updatedAt: now,
       })
       .where(eq(tasks.id, task.id))
@@ -747,6 +777,7 @@ export async function failTask(deps: Deps, actor: Actor, ref: string, body: Pars
         blockedKind: null,
         blockedReason: null,
         lastActor: actorRefOf(actor),
+        lastActorAt: now,
         updatedAt: now,
       })
       .where(eq(tasks.id, task.id))
@@ -777,6 +808,7 @@ export async function blockTask(deps: Deps, actor: Actor, ref: string, body: Par
         claimUntil: null,
         tokenHash: null,
         lastActor: actorRefOf(actor),
+        lastActorAt: now,
         updatedAt: now,
       })
       .where(eq(tasks.id, task.id))
@@ -811,6 +843,7 @@ async function unblockLocked(
       blockedKind: null,
       blockedReason: null,
       lastActor: actorRefOf(actor),
+      lastActorAt: now,
       updatedAt: now,
     })
     .where(eq(tasks.id, task.id))
@@ -855,6 +888,7 @@ export async function cancelTask(deps: Deps, actor: Actor, ref: string, body: Pa
         blockedKind: null,
         blockedReason: null,
         lastActor: actorRefOf(actor),
+        lastActorAt: now,
         updatedAt: now,
       })
       .where(eq(tasks.id, task.id))
@@ -897,6 +931,7 @@ export async function reopenTask(
         blockedKind: null,
         blockedReason: null,
         lastActor: actorRefOf(actor),
+        lastActorAt: now,
         updatedAt: now,
       })
       .where(eq(tasks.id, task.id))

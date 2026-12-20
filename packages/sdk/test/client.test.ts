@@ -88,6 +88,18 @@ describe("createBordClient", () => {
     expect(apiError.message).toBe("nope")
   })
 
+  it("calls the pulse summary route with its project query", async () => {
+    const { fetch, calls } = fakeFetch({})
+    const client = createBordClient({ baseUrl: "http://api.test", fetch })
+
+    await client.pulse.summary({ project: "API" })
+
+    const call = calls[0]!
+    expect(call.init.method).toBe("GET")
+    expect(call.url.pathname).toBe("/api/v1/pulse/summary")
+    expect(call.url.searchParams.get("project")).toBe("API")
+  })
+
   it("sends JSON bodies with a content-type", async () => {
     const { fetch, calls } = fakeFetch({ id: "c1" }, 201)
     const client = createBordClient({ baseUrl: "http://api.test", fetch })

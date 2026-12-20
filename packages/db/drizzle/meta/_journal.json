@@ -78,6 +78,13 @@
       "when": 1797688853865,
       "tag": "0010_page_indexes",
       "breakpoints": true
+    },
+    {
+      "idx": 11,
+      "version": "7",
+      "when": 1797690027111,
+      "tag": "0011_pulse_task_activity",
+      "breakpoints": true
     }
   ]
 }

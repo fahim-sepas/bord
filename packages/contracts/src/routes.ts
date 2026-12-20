@@ -31,7 +31,7 @@ import {
   ProjectRef,
   UpdateProject,
 } from "./projects.ts"
-import { Pulse, PulseQuery } from "./pulse.ts"
+import { Pulse, PulseQuery, PulseSummaryResponse } from "./pulse.ts"
 import { AddRelation, IssueRelation } from "./relations.ts"
 import {
   ApprovalListQuery,
@@ -519,6 +519,14 @@ export const routes = {
       "Live human-agent collaboration pulse: attention queue, active agent leases, ready queue, and health summary",
     query: PulseQuery,
     response: Pulse,
+  }),
+  getPulseSummary: route({
+    method: "GET",
+    path: "/api/v1/pulse/summary",
+    access: "any",
+    summary: "Compact live pulse totals and attention count from per-issue aggregates",
+    query: PulseQuery,
+    response: PulseSummaryResponse,
   }),
   reopenTask: route({
     method: "POST",

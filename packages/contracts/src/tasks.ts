@@ -33,6 +33,8 @@ export const Task = z.object({
   createdBy: ActorRef.nullable(),
   /** Who last acted on it (claimer, blocker, finisher, or creator). */
   lastActor: ActorRef.nullable().optional(),
+  /** When the last actor acted on it. Lease expiry and automatic releases don't advance it. */
+  lastActorAt: Timestamp.nullable().optional(),
   /** The one actor that may claim it (public actor id), or null for anyone. */
   assignedTo: z.string().nullable(),
   /** Task ids it waits for. */

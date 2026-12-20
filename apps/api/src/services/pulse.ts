@@ -10,10 +10,12 @@ import {
   type PulseAttentionKind,
   type PulseIssueSummary,
   type PulseReadyTask,
+  type PulseSummary,
+  type PulseSummaryResponse,
   type Task,
 } from "@bord/contracts"
 import { type Db, issues, projects } from "@bord/db"
-import { and, eq, inArray, isNull } from "drizzle-orm"
+import { and, eq, inArray, isNull, sql } from "drizzle-orm"
 import type { Actor } from "../auth/types.ts"
 import { findProject } from "./projects.ts"
 import { listTasksForIssues } from "./tasks.ts"
@@ -68,6 +70,119 @@ function actorKey(actor: ActorRef): string {
   if (actor.kind === "agent") return actor.boardActorId
   if (actor.kind === "user") return actor.boardActorId
   return "system"
+}
+
+type PulseCounts = Omit<PulseSummary, "autonomyPercent">
+
+/** Shared by full Pulse and its summary so both report the same autonomy. */
+export function pulseAutonomyPercent(
+  counts: Pick<
+    PulseSummary,
+    | "activeLeases"
+    | "completedTasks"
+    | "readyTasks"
+    | "blockedQuestions"
+    | "awaitingApproval"
+    | "failedTasks"
+  >
+): number {
+  const flowing = counts.activeLeases + counts.completedTasks + counts.readyTasks
+  const stalled = counts.blockedQuestions + counts.awaitingApproval + counts.failedTasks
+  const totalSignal = flowing + stalled
+  return totalSignal === 0 ? 100 : Math.round((flowing / totalSignal) * 100)
+}
+
+type SummaryRow = PulseCounts & { generatedAt: Date | string }
+
+/**
+ * Compact pulse totals from `bord.issue_task_counts`. Lease expiry is checked
+ * against the database clock using the partial claim-until index, so elapsed
+ * claims count as ready without waiting for a worker sweep.
+ */
+export async function getPulseSummary(
+  deps: Deps,
+  actor: Actor,
+  query: ParsedQuery<"getPulseSummary">
+): Promise<PulseSummaryResponse> {
+  let projectId: string | null = null
+  if (query.project) {
+    projectId = (await findProject(deps.db, actor, query.project)).id
+  } else if (actor.kind === "agent" && actor.projectScope) {
+    projectId = actor.projectScope
+  }
+
+  const rows = await deps.db.execute<SummaryRow>(sql`
+    with active_issues as (
+      select
+        i.id,
+        i.state,
+        c.ready,
+        c.claimed,
+        c.waiting,
+        c.failed,
+        c.blocked,
+        c.approvals,
+        c.completed
+      from bord.projects p
+      join bord.issues i on i.project_id = p.id
+      left join bord.issue_task_counts c on c.issue_id = i.id
+      where p.archived_at is null
+        and i.archived_at is null
+        ${projectId ? sql`and p.id = ${projectId}::uuid` : sql``}
+    ),
+    expired as (
+      select t.issue_id, count(*)::int as count
+      from bord.tasks t
+      join active_issues a on a.id = t.issue_id
+      where t.state = 'claimed'
+        and t.claim_until <= statement_timestamp()
+        and a.state not in ('done', 'canceled')
+      group by t.issue_id
+    )
+    select
+      statement_timestamp() as "generatedAt",
+      coalesce(sum(case when a.state not in ('done', 'canceled')
+        then greatest(coalesce(a.claimed, 0) - coalesce(e.count, 0), 0) else 0 end), 0)::int as "activeLeases",
+      coalesce(sum(case when a.state not in ('done', 'canceled')
+        then greatest(coalesce(a.blocked, 0) - coalesce(a.approvals, 0), 0) else 0 end), 0)::int as "blockedQuestions",
+      coalesce(sum(case when a.state not in ('done', 'canceled')
+        then coalesce(a.approvals, 0) else 0 end), 0)::int as "awaitingApproval",
+      count(*) filter (where a.state = 'in_review')::int as "readyReview",
+      coalesce(sum(case when a.state not in ('done', 'canceled')
+        then coalesce(a.failed, 0) else 0 end), 0)::int as "failedTasks",
+      coalesce(sum(case when a.state not in ('done', 'canceled')
+        then coalesce(a.ready, 0) + coalesce(e.count, 0) else 0 end), 0)::int as "readyTasks",
+      coalesce(sum(case when a.state not in ('done', 'canceled')
+        then coalesce(a.waiting, 0) else 0 end), 0)::int as "waitingTasks",
+      coalesce(sum(coalesce(a.completed, 0)), 0)::int as "completedTasks"
+    from active_issues a
+    left join expired e on e.issue_id = a.id
+  `)
+  const row = rows[0]!
+  const counts: PulseCounts = {
+    activeLeases: Number(row.activeLeases),
+    blockedQuestions: Number(row.blockedQuestions),
+    awaitingApproval: Number(row.awaitingApproval),
+    readyReview: Number(row.readyReview),
+    failedTasks: Number(row.failedTasks),
+    readyTasks: Number(row.readyTasks),
+    waitingTasks: Number(row.waitingTasks),
+    completedTasks: Number(row.completedTasks),
+  }
+  const generatedAt =
+    row.generatedAt instanceof Date ? row.generatedAt : new Date(row.generatedAt)
+  return {
+    generatedAt: generatedAt.toISOString(),
+    summary: {
+      ...counts,
+      autonomyPercent: pulseAutonomyPercent(counts),
+    },
+    attentionCount:
+      counts.blockedQuestions +
+      counts.awaitingApproval +
+      counts.failedTasks +
+      counts.readyReview,
+  }
 }
 
 export async function getPulse(deps: Deps, actor: Actor, query: ParsedQuery<"getPulse">): Promise<Pulse> {
@@ -139,10 +254,12 @@ export async function getPulse(deps: Deps, actor: Actor, query: ParsedQuery<"get
   }
 
   const tasks = await listTasksForIssues(deps.db, [...issueMap.keys()])
-  const downstream = computeDownstreamCounts(
-    tasks,
-    tasks.filter((t) => t.state === "blocked" || t.state === "failed" || t.state === "ready")
-  )
+  const origins = tasks.filter((task) => {
+    const issue = issueMap.get(task.issueId)
+    if (!issue || issue.state === "done" || issue.state === "canceled") return false
+    return task.state === "blocked" || task.state === "failed" || task.state === "ready"
+  })
+  const downstream = computeDownstreamCounts(tasks, origins)
 
   const tasksByIssue = new Map<string, Task[]>()
   for (const task of tasks) {
@@ -188,16 +305,17 @@ export async function getPulse(deps: Deps, actor: Actor, query: ParsedQuery<"get
     if (!issue) continue
     const closedIssue = issue.state === "done" || issue.state === "canceled"
     const actorRef = task.lastActor ?? task.claim?.claimedBy ?? task.createdBy
+    const attributedAt = task.lastActorAt ?? task.createdAt
 
     if (task.claim?.claimedBy) {
-      const entry = touchAgent(task.claim.claimedBy, task.updatedAt)
+      const entry = touchAgent(task.claim.claimedBy, attributedAt)
       if (entry && task.state === "claimed" && !closedIssue) entry.active.push({ task, issue })
     }
     if (task.createdBy?.kind === "agent") {
       touchAgent(task.createdBy, task.createdAt)
     }
     if (task.lastActor?.kind === "agent") {
-      touchAgent(task.lastActor, task.updatedAt)
+      touchAgent(task.lastActor, attributedAt)
     }
 
     switch (task.state) {
@@ -219,7 +337,7 @@ export async function getPulse(deps: Deps, actor: Actor, query: ParsedQuery<"get
             })
           }
         } else {
-          const entry = touchAgent(actorRef, task.updatedAt)
+          const entry = touchAgent(actorRef, attributedAt)
           if (!closedIssue) {
             blockedQuestions++
             if (entry) entry.blockedCount++
@@ -237,7 +355,7 @@ export async function getPulse(deps: Deps, actor: Actor, query: ParsedQuery<"get
         break
       }
       case "failed": {
-        const entry = touchAgent(actorRef, task.updatedAt)
+        const entry = touchAgent(actorRef, attributedAt)
         if (entry) entry.failedCount++
         if (!closedIssue) {
           failedTasks++
@@ -268,7 +386,7 @@ export async function getPulse(deps: Deps, actor: Actor, query: ParsedQuery<"get
         break
       case "completed": {
         completedTasks++
-        const entry = touchAgent(actorRef, task.updatedAt)
+        const entry = touchAgent(actorRef, attributedAt)
         if (entry) entry.completedCount++
         break
       }
@@ -317,10 +435,14 @@ export async function getPulse(deps: Deps, actor: Actor, query: ParsedQuery<"get
       b.lastActiveAt.localeCompare(a.lastActiveAt)
   )
 
-  const flowing = activeLeases + completedTasks + readyTasks
-  const stalled = blockedQuestions + awaitingApproval + failedTasks
-  const totalSignal = flowing + stalled
-  const autonomyPercent = totalSignal === 0 ? 100 : Math.round((flowing / totalSignal) * 100)
+  const autonomyPercent = pulseAutonomyPercent({
+    activeLeases,
+    blockedQuestions,
+    awaitingApproval,
+    failedTasks,
+    readyTasks,
+    completedTasks,
+  })
 
   return {
     generatedAt: now.toISOString(),

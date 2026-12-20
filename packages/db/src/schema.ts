@@ -419,6 +419,7 @@ export const tasks = bord.table(
       .default(sql`'{}'::text[]`),
     createdBy: jsonb("created_by").$type<ActorRef>(),
     lastActor: jsonb("last_actor").$type<ActorRef>(),
+    lastActorAt: timestamp("last_actor_at", { withTimezone: true }),
     assignedTo: text("assigned_to"),
     claimActor: jsonb("claim_actor").$type<ActorRef>(),
     claimUntil: timestamp("claim_until", { withTimezone: true }),
@@ -450,6 +451,34 @@ export const tasks = bord.table(
   ]
 )
 export type TaskRow = typeof tasks.$inferSelect
+
+/**
+ * Maintained transactionally from bord.tasks by migration 0011's triggers.
+ * blocked includes approvals; canceled tasks are not counted. `claimed` is
+ * the stored state regardless of whether the lease has lapsed.
+ */
+export const issueTaskCounts = bord.table(
+  "issue_task_counts",
+  {
+    issueId: uuid("issue_id")
+      .primaryKey()
+      .references(() => issues.id, { onDelete: "cascade" }),
+    ready: integer("ready").notNull().default(0),
+    claimed: integer("claimed").notNull().default(0),
+    waiting: integer("waiting").notNull().default(0),
+    failed: integer("failed").notNull().default(0),
+    blocked: integer("blocked").notNull().default(0),
+    approvals: integer("approvals").notNull().default(0),
+    completed: integer("completed").notNull().default(0),
+  },
+  (t) => [
+    check(
+      "issue_task_counts_nonnegative",
+      sql`${t.ready} >= 0 AND ${t.claimed} >= 0 AND ${t.waiting} >= 0 AND ${t.failed} >= 0 AND ${t.blocked} >= 0 AND ${t.approvals} >= 0 AND ${t.completed} >= 0`
+    ),
+  ]
+)
+export type IssueTaskCountRow = typeof issueTaskCounts.$inferSelect
 
 export const taskDependencies = bord.table(
   "task_dependencies",

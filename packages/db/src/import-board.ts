@@ -890,6 +890,7 @@ async function importInTransaction(
     labels: string[]
     createdBy: ActorRef | null
     lastActor: ActorRef | null
+    lastActorAt: Date
     assignedTo: string | null
     claimActor: ActorRef | null
     claimUntil: Date | null
@@ -941,18 +942,28 @@ async function importInTransaction(
     const createdBy = resolveActorId(root.byActor) ?? resolveActorId(task.by) ?? resolveActorId(task.owner) ?? null
     const epoch = task.epoch ?? 0
     const eventList = taskEvents.get(id) ?? []
+    const createdAt = parseDate(root.createdAt)
     let updatedAt = parseDate(
       root.editedAt && parseDate(root.editedAt) > parseDate(root.createdAt) ? root.editedAt : root.createdAt
     )
     let lastActor: ActorRef | null = null
+    let lastActorAt: Date | null = null
     for (const event of eventList) {
       const at = parseDate(event.createdAt)
       if (at > updatedAt) updatedAt = at
+      // Automatic dependency release (task.ready) and lease expiry
+      // (task.expired) are bord's own actions; explicit task.released remains
+      // attributable.
+      if (event.type === "task.ready" || event.type === "task.expired") continue
       const rawActor = eventActorId(event)
       const ref = resolveActorId(rawActor)
-      if (ref) lastActor = ref
+      if (ref) {
+        lastActor = ref
+        lastActorAt = at
+      }
     }
     lastActor ??= createdBy
+    lastActorAt ??= createdAt
 
     const labels = Object.entries(root.labels)
       .filter(([key]) => !/^(bord|board)\./.test(key))
@@ -966,6 +977,7 @@ async function importInTransaction(
       labels,
       createdBy,
       lastActor,
+      lastActorAt,
       assignedTo: task.for ?? null,
       claimActor: null,
       claimUntil: null,
@@ -975,7 +987,7 @@ async function importInTransaction(
       blockedReason: task.blocked?.reason ?? null,
       result: task.result ?? null,
       reason: task.reason ?? null,
-      createdAt: parseDate(root.createdAt),
+      createdAt,
       updatedAt,
     })
     taskNeeds.set(id, task.needs ?? [])

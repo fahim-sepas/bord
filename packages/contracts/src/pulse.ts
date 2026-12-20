@@ -83,3 +83,10 @@ export const Pulse = z.object({
   readyQueue: z.array(PulseReadyTask),
 })
 export type Pulse = z.infer<typeof Pulse>
+
+export const PulseSummaryResponse = z.object({
+  generatedAt: Timestamp,
+  summary: PulseSummary,
+  attentionCount: z.number().int().nonnegative(),
+})
+export type PulseSummaryResponse = z.infer<typeof PulseSummaryResponse>
